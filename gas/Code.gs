@@ -57,6 +57,7 @@ function doPost(e) {
       resetPassword: () => adminOnly_(user, () => setPassword_(body.name, body.password)),
       setStaffActive: () => adminOnly_(user, () => setStaffActive_(body.name, body.active)),
       setPlannedPrices: () => adminOnly_(user, () => withLock_(() => setPlannedPrices_(user, body.list || []))),
+      setPriceFields: () => adminOnly_(user, () => withLock_(() => setPriceFields_(user, body.list || [], body.label || ''))),
       importPriceItems: () => adminOnly_(user, () => withLock_(() => importPriceItems_(user, body.brands || [], body.category || '', !!body.dryRun))),
       bulkComplete: () => adminOnly_(user, () => withLock_(() => bulkComplete_(user, !!body.dryRun))),
       listStaffAdmin: () => adminOnly_(user, () => readTable_(SHEETS.staff).rows.map(r => ({ 姓名: r['姓名'], 角色: r['角色'], 啟用: r['啟用'] })))
@@ -377,6 +378,24 @@ function importPriceItems_(user, brands, category, dryRun) {
   dropCache_(SHEETS.priceTable);
   log_(user, '報價表新增品項', JSON.stringify(byBrand));
   return { added: add.length, byBrand, skipped };
+}
+
+/* 報價表批次填價格欄（只限下列欄位；欄位不存在就加在最後）。list: [{ id: 品項ID, fields: { 私下報價: 110 } }] */
+function setPriceFields_(user, list, label) {
+  const ALLOW = ['私下報價', '門市售價', '預計新進價', '預計新售價'];
+  const sh = sheet_(SHEETS.priceTable);
+  const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
+  const need = [...new Set(list.reduce((a, x) => a.concat(Object.keys(x.fields || {})), []))];
+  need.forEach(h => { if (ALLOW.indexOf(h) < 0) throw new Error('不允許修改欄位：' + h); if (headers.indexOf(h) < 0) { sh.getRange(1, headers.length + 1).setValue(h); headers.push(h); } });
+  const t = readTable_(SHEETS.priceTable); let done = 0;
+  list.forEach(x => {
+    const r = t.rows.find(r => r['品項ID'] === x.id); if (!r) return;
+    const patch = {}; Object.keys(x.fields).forEach(k => patch[k] = x.fields[k] === '' ? '' : num_(x.fields[k]));
+    updateRow_(t, r._row, patch); done++;
+  });
+  dropCache_(SHEETS.priceTable);
+  log_(user, '報價表填價格', (label ? label + '：' : '') + need.join('、') + ' ' + done + ' 項');
+  return { updated: done, fields: need };
 }
 
 /* 報價表「預計漲價」：沒有欄位就在最後補上「預計新進價」「預計新售價」，只寫這兩欄 */

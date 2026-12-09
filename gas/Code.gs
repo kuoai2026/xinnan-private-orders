@@ -318,7 +318,7 @@ function productIndex_() {
 /**
  * 一次性整理舊訂單進度（管理者）：訂單日期早於今天的訂單
  * - 出貨狀態一律改為「已完成」
- * - 付款狀態「待付款」改為「已付款」
+ * - 付款狀態「待付款」「待確認」「未付款」改為「已付款」
  * 今天建立的訂單不動。dryRun 只回傳會變動的清單，不寫入。
  */
 function bulkComplete_(user, dryRun) {
@@ -330,7 +330,7 @@ function bulkComplete_(user, dryRun) {
     const imported = r['資料來源'] === '舊表匯入';
     const pay = r['付款狀態'], ship = r['出貨狀態'];
     const past = String(r['訂單日期'] || '') < today_() && String(r['訂單編號'] || '').slice(0, 8) !== today_().replace(/-/g, '');
-    const newPay = past && pay === '待付款' ? '已付款' : pay;
+    const newPay = past && ['待付款', '待確認', '未付款'].indexOf(pay) >= 0 ? '已付款' : pay;
     const newShip = past && ship !== '已完成' ? '已完成' : ship;
     if (newPay !== pay || newShip !== ship) changes.push({ row: r._row, no: r['訂單編號'], date: r['訂單日期'], imported, pay, newPay, ship, newShip });
   });

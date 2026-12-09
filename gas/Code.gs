@@ -55,6 +55,7 @@ function doPost(e) {
       addStaff: () => adminOnly_(user, () => addStaff_(body.name, body.role, body.password)),
       resetPassword: () => adminOnly_(user, () => setPassword_(body.name, body.password)),
       setStaffActive: () => adminOnly_(user, () => setStaffActive_(body.name, body.active)),
+      setPlannedPrices: () => adminOnly_(user, () => withLock_(() => setPlannedPrices_(user, body.list || []))),
       bulkComplete: () => adminOnly_(user, () => withLock_(() => bulkComplete_(user, !!body.dryRun))),
       listStaffAdmin: () => adminOnly_(user, () => readTable_(SHEETS.staff).rows.map(r => ({ 姓名: r['姓名'], 角色: r['角色'], 啟用: r['啟用'] })))
     };
@@ -321,6 +322,22 @@ function productIndex_() {
  * - 付款狀態「待付款」「待確認」「未付款」改為「已付款」
  * 今天建立的訂單不動。dryRun 只回傳會變動的清單，不寫入。
  */
+/* 報價表「預計漲價」：沒有欄位就在最後補上「預計新進價」「預計新售價」，只寫這兩欄 */
+function setPlannedPrices_(user, list) {
+  const sh = sheet_(SHEETS.priceTable);
+  let headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
+  ['預計新進價', '預計新售價'].forEach(h => { if (headers.indexOf(h) < 0) { sh.getRange(1, headers.length + 1).setValue(h); headers.push(h); } });
+  const t = readTable_(SHEETS.priceTable); const done = [];
+  list.forEach(x => {
+    const r = t.rows.find(r => r['品項ID'] === x.id); if (!r) return;
+    updateRow_(t, r._row, { 預計新進價: x.cost === '' ? '' : num_(x.cost), 預計新售價: x.price === '' ? '' : num_(x.price) });
+    done.push(x.id);
+  });
+  dropCache_(SHEETS.priceTable);
+  log_(user, '預計漲價', done.join('、'));
+  return { updated: done };
+}
+
 function bulkComplete_(user, dryRun) {
   const t = readTable_(SHEETS.orders);
   const cPay = t.headers.indexOf('付款狀態'), cShip = t.headers.indexOf('出貨狀態');

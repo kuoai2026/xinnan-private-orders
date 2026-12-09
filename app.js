@@ -850,6 +850,13 @@
     S.imgsLoading = false; if (S.view === 'prices' || location.hash === '#prices') viewPrices();
   }
   function pPrice(p) { return p.門市售價 !== '' && p.門市售價 != null ? p.門市售價 : p.定價; }
+  // 預計漲價小註記：報價表有填「預計新進價／預計新售價」才顯示
+  function upNote(p, big) {
+    const has = v => v !== '' && v != null && isFinite(n(v)) && n(v) > 0;
+    const part = (lbl, nv, ov) => has(nv) ? `${lbl} ${money(nv)}${has(ov) ? `（${n(nv) - n(ov) >= 0 ? '+' : ''}${money(n(nv) - n(ov))}）` : ''}` : '';
+    const t = [part('進', p.預計新進價, pCost(p)), part('售', p.預計新售價, pPrice(p))].filter(Boolean).join(' · ');
+    return t ? `<span class="upnote${big ? ' big' : ''}">預計漲價　${t}</span>` : '';
+  }
   /* ---------- 成本報價表 ---------- */
   function viewPrices() {
     const all = S.data.priceTable || [];
@@ -859,7 +866,8 @@
       $side().innerHTML = ''; return;
     }
     // 依品牌分頁顯示，不一次列出全部；有輸入搜尋字時才跨品牌搜尋
-    const brands = [...new Set(all.map(p => p.品牌).filter(Boolean))];
+    const ORDER = ['補體素', '倍速', '力增', '益富'], rank = b => { const i = ORDER.indexOf(b); return i < 0 ? 99 : i; };
+    const brands = [...new Set(all.map(p => p.品牌).filter(Boolean))].map((b, i) => [b, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]);
     if (!brands.includes(S.brand)) S.brand = brands[0];
     const cnt = b => all.filter(p => p.品牌 === b).length;
     const q = S.q.trim();
@@ -872,7 +880,7 @@
         <div class="pimg">${pImg(p) ? `<img src="${pImg(p)}" alt="${esc(p.品名)}" loading="lazy">` : (p.圖片路徑 && !S.imgs ? '圖片載入中' : '尚無商品圖')}</div>
         <span style="display:flex;flex-direction:column;gap:2px"><span class="sub" style="font-size:12px">${esc(p.品牌)}${p.組合 ? ' · ' + esc(p.組合) : ''}</span><b style="font-size:15px">${esc(p.品名)}${p.狀態 === '待確認' ? ' <span class="tag t-pay" style="font-size:11px">待確認</span>' : ''}</b></span>
         <span class="kv" style="font-size:13px"><span>進價</span><b class="num">${money(pCost(p))}</b></span>
-        <span class="kv" style="font-size:13px"><span>售價</span><b class="num">${money(pPrice(p))}</b></span></button>`).join('')}</div>`;
+        <span class="kv" style="font-size:13px"><span>售價</span><b class="num">${money(pPrice(p))}</b></span>${upNote(p)}</button>`).join('')}</div>`;
     $main().querySelector('.pills').onclick = e => { const b = e.target.closest('[data-b]'); if (b) { S.brand = b.dataset.b; S.q = ''; S.sel = null; viewPrices(); } };
     $main().querySelector('.pgrid').onclick = e => { const b = e.target.closest('[data-p]'); if (b) { S.sel = b.dataset.p; viewPrices(); } };
     const qi = document.getElementById('pq'); qi.oninput = () => { S.q = qi.value; const p = qi.selectionStart; viewPrices(); const x = document.getElementById('pq'); x.focus(); x.setSelectionRange(p, p); };
@@ -882,6 +890,7 @@
     $side().innerHTML = `
       <div style="display:flex;gap:16px;align-items:center"><div class="pimg" style="width:96px;flex:none">${pImg(p) ? `<img src="${pImg(p)}" alt="">` : ''}</div>
         <div style="display:flex;flex-direction:column;gap:4px"><span class="sub">${esc(p.品牌)} · ${esc(p.分類 || '')}</span><span style="font-size:20px;font-weight:700">${esc(p.品名)}</span><span class="sub num">${esc(p.組合 || '')}${p.一箱罐數 ? ' · 一箱 ' + esc(p.一箱罐數) + ' 罐' : ''}</span></div></div>
+      ${upNote(p, true)}
       <div style="display:flex;flex-direction:column;gap:10px"><span class="sec-title">成本（內部，報價單不顯示）</span>${f('進價（整組）')}${f('單位成本')}</div>
       <div class="box"><span class="sec-title">售價</span>${f('門市售價')}${f('定價')}${f('導外價(tina/kuo)')}${f('導外價(星郡)')}${f('兩箱含運價')}${f('毛利率')}</div>
       <div style="display:flex;flex-direction:column;gap:8px">${f('對應蝦皮貨號')}${f('搭贈說明')}${p.備註 ? `<div class="sub">${esc(p.備註)}</div>` : ''}</div>

@@ -56,6 +56,7 @@ function doPost(e) {
       resetPassword: () => adminOnly_(user, () => setPassword_(body.name, body.password)),
       setStaffActive: () => adminOnly_(user, () => setStaffActive_(body.name, body.active)),
       setPlannedPrices: () => adminOnly_(user, () => withLock_(() => setPlannedPrices_(user, body.list || []))),
+      importPriceItems: () => adminOnly_(user, () => withLock_(() => importPriceItems_(user, body.brands || [], body.category || '', !!body.dryRun))),
       bulkComplete: () => adminOnly_(user, () => withLock_(() => bulkComplete_(user, !!body.dryRun))),
       listStaffAdmin: () => adminOnly_(user, () => readTable_(SHEETS.staff).rows.map(r => ({ 姓名: r['姓名'], 角色: r['角色'], 啟用: r['啟用'] })))
     };
@@ -322,6 +323,41 @@ function productIndex_() {
  * - 付款狀態「待付款」「待確認」「未付款」改為「已付款」
  * 今天建立的訂單不動。dryRun 只回傳會變動的清單，不寫入。
  */
+/* 從「商品」主檔把指定品牌整批加進報價表（不含圖片）。
+ * 同名（忽略｜∣|/空白差異）只加一次；報價表已有的貨號或品名跳過；不動既有列。 */
+function importPriceItems_(user, brands, category, dryRun) {
+  if (!brands.length) throw new Error('請指定品牌');
+  const prod = readTable_(SHEETS.products);
+  const pick = re => prod.headers.find(h => re.test(h)) || '';
+  const kSku = prod.headers.indexOf('商品貨號') >= 0 ? '商品貨號' : pick(/貨號|編號|SKU/i);
+  const kName = pick(/商品名稱|品名|名稱/), kCost = pick(/成本/), kPrice = pick(/售價|定價|價格/);
+  const pt = readTable_(SHEETS.priceTable);
+  const key = s => String(s || '').replace(/[｜∣|\/\s　_\-]/g, '').toLowerCase();
+  const haveSku = new Set(pt.rows.map(r => String(r['對應蝦皮貨號'] || '')).filter(Boolean));
+  const haveName = new Set(pt.rows.map(r => key(r['品名'])));
+  let maxQ = 0; pt.rows.forEach(r => { const m = /^Q(\d+)$/.exec(r['品項ID'] || ''); if (m) maxQ = Math.max(maxQ, +m[1]); });
+  const add = [], skipped = { 已存在: 0, 重複: 0, 非商品: 0 };
+  prod.rows.forEach(r => {
+    const name = String(r[kName] || '').trim(), sku = String(r[kSku] || '').trim();
+    const brand = brands.find(b => name.indexOf(b) >= 0); if (!brand) return;
+    if (/直播限定|備註品項/.test(name)) { skipped.非商品++; return; }
+    if (haveSku.has(sku) || haveName.has(key(name))) { skipped.已存在++; return; }
+    if (add.some(a => key(a.品名) === key(name))) { skipped.重複++; return; }
+    const m = /(\d+)\s*入/.exec(name);
+    add.push({ 品項ID: 'Q' + String(++maxQ).padStart(3, '0'), 品牌: brand, 分類: category, 品名: name, 組合: m ? m[1] + '入' : '',
+      '進價（整組）': kCost ? r[kCost] : '', 門市售價: kPrice ? r[kPrice] : '', 對應蝦皮貨號: sku });
+  });
+  const byBrand = {}; add.forEach(a => byBrand[a.品牌] = (byBrand[a.品牌] || 0) + 1);
+  if (dryRun) return { productHeaders: prod.headers, priceCol: kPrice, count: add.length, byBrand, skipped, sample: add.slice(0, 5) };
+  if (add.length) {
+    const sh = pt.sh, start = sh.getLastRow() + 1;
+    sh.getRange(start, 1, add.length, pt.headers.length).setValues(add.map(a => pt.headers.map(h => (h in a ? a[h] : ''))));
+  }
+  dropCache_(SHEETS.priceTable);
+  log_(user, '報價表新增品項', JSON.stringify(byBrand));
+  return { added: add.length, byBrand, skipped };
+}
+
 /* 報價表「預計漲價」：沒有欄位就在最後補上「預計新進價」「預計新售價」，只寫這兩欄 */
 function setPlannedPrices_(user, list) {
   const sh = sheet_(SHEETS.priceTable);

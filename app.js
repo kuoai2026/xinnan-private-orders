@@ -278,11 +278,14 @@
         ${o.出貨狀態 === '待出貨' ? `<button class="btn" data-act="toShip">出貨</button>` : `<a class="btn" style="display:flex;align-items:center;justify-content:center;text-decoration:none;color:var(--ink)" href="${trackUrl(o)}" target="_blank" rel="noopener">查詢貨況</a>`}
         ${/已出貨|配送中/.test(o.出貨狀態) ? `<button class="btn" data-act="complete">標記已完成</button>` : ''}
         ${o.付款狀態 !== '已付款' ? `<button class="btn dark" data-act="paid">標記已收款</button>` : `<button class="btn dark" disabled>已收款</button>`}
-      </div>`;
+      </div>
+      <button class="btn soft" data-act="quote">匯出報價單（PDF）</button>`;
     side.onclick = e => {
       const b = e.target.closest('[data-act]'); if (!b) return;
       if (b.dataset.act === 'close') { S.sel = null; viewOrders(); }
       if (b.dataset.act === 'toShip') go('ship', o.訂單編號);
+      if (b.dataset.act === 'quote') openQuote(o.訂單編號, { date: o.訂單日期, customer: { name: o.客戶 }, discount: n(o.折扣), shipping: n(o.運費),
+        items: its.map(i => ({ name: i.商品名稱, qty: n(i.數量), price: n(i.單價), gift: !!i.贈品 })) });
       if (b.dataset.act === 'complete') run(b, async () => { await write('markComplete', { orderNo: o.訂單編號 }); toast('已標記完成：' + o.訂單編號); render(); });
       if (b.dataset.act === 'paid') run(b, async () => { await write('markPaid', { payment: { orderNo: o.訂單編號 } }); toast('已標記收款'); render(); });
     };
@@ -602,7 +605,8 @@
       const score = h.rank * 10 + (h.nn.startsWith(whole) ? 0 : h.nn.includes(whole) ? 2 : 4) + Math.min(h.nn.length, 60) / 100;
       out.push([score, h]);
     }
-    return out.sort((x, y) => x[0] - y[0]).slice(0, 50).map(x => x[1]);
+    const all = out.sort((x, y) => x[0] - y[0]).map(x => x[1]);
+    const res = all.slice(0, 300); res.total = all.length; return res;
   }
   function hilite(text, k) {
     const t = String(text || ''); const ws = k.split(/\s+/).filter(Boolean).sort((a, b) => b.length - a.length);
@@ -623,7 +627,8 @@
         box.innerHTML = loading || `<div class="sug-note">找不到「${esc(k)}」。可試試只打品牌或部分品名，或直接輸入品名後自行填單價與成本</div>`;
         box.hidden = false; placeSug(box, input); return;
       }
-      box.innerHTML = hits.map((h, j) => `<button type="button" data-h="${j}" class="${j === 0 ? 'on' : ''}"><span class="sug-l"><b>${hilite(h.name, k)}</b><span class="sub">${[h.brand, h.spec].filter(Boolean).map(esc).join(' · ')}${h.brand || h.spec ? ' · ' : ''}<span class="num">${hilite(h.sku, k)}</span></span></span><span class="sug-r">${h.price ? `<span>售 ${money(h.price)}</span>` : ''}${h.cost !== '' && h.cost != null ? `<span class="sub">成本 ${money(h.cost)}</span>` : ''}<span class="tag t-${h.rank}">${h.src}</span></span></button>`).join('') + loading;
+      const head = `<div class="sug-note">共 ${hits.total} 筆${hits.total > hits.length ? `，先列前 ${hits.length} 筆；加個關鍵字（例如顏色、入數）可縮小範圍` : ''}</div>`;
+      box.innerHTML = head + hits.map((h, j) => `<button type="button" data-h="${j}" class="${j === 0 ? 'on' : ''}"><span class="sug-l"><b>${hilite(h.name, k)}</b><span class="sub">${[h.brand, h.spec].filter(Boolean).map(esc).join(' · ')}${h.brand || h.spec ? ' · ' : ''}<span class="num">${hilite(h.sku, k)}</span></span></span><span class="sug-r">${h.price ? `<span>售 ${money(h.price)}</span>` : ''}${h.cost !== '' && h.cost != null ? `<span class="sub">成本 ${money(h.cost)}</span>` : ''}<span class="tag t-${h.rank}">${h.src}</span></span></button>`).join('') + loading;
       box.hidden = false; placeSug(box, input);
       let cur = 0;
       const pick = j => {
@@ -654,24 +659,59 @@
     const items = d.items.filter(i => i.name).map(i => ({ sku: i.sku, name: i.name, qty: n(i.qty), price: n(i.price), unitCost: i.unitCost === '' ? '' : n(i.unitCost), gift: !!i.gift, cans: n(i.cans), costSource: i.costSource.replace('成本：', '') }));
     const rec = d.sameRecipient ? { name: d.customer.name, phone: d.customer.phone, address: d.recipient.address } : d.recipient;
     const order = { type: d.type, source: d.source, date: d.date, customer: d.customer, recipient: rec, shippingMethod: d.shippingMethod, items, discount: n(d.discount), shipping: n(d.shipping), paymentMethod: d.paymentMethod, paid: d.paid, last5: d.last5, note: d.note, cansPerDay: n(d.cansPerDay) || 1 };
-    const r = await write('createOrder', { order });
-    if (d.makeQuote) openQuote(r.orderNo, order);
+    // 報價單視窗要在按下按鈕的當下就開，等建單完成才開會被瀏覽器當成彈出廣告擋掉
+    const w = d.makeQuote ? window.open('', '_blank') : null;
+    if (w) w.document.write('<p style="font-family:sans-serif;margin:40px">報價單產生中…</p>');
+    let r;
+    try { r = await write('createOrder', { order }); } catch (e) { if (w) w.close(); throw e; }
+    if (d.makeQuote) openQuote(r.orderNo, order, w);
     S.draft = null; toast('已建立訂單 ' + r.orderNo); go('orders', r.orderNo);
   }
 
-  /* 客戶報價單：另開視窗，瀏覽器列印另存 PDF；不含成本與毛利 */
-  function openQuote(orderNo, o) {
-    const w = window.open('', '_blank'); if (!w) { toast('瀏覽器擋住了報價單視窗，請允許彈出視窗'); return; }
-    const rows = o.items.map(i => `<tr><td>${esc(i.name)}${i.gift ? '（贈品）' : ''}</td><td class="r">${i.qty}</td><td class="r">${money(i.price)}</td><td class="r">${money(i.qty * i.price)}</td></tr>`).join('');
-    const goods = o.items.reduce((a, i) => a + i.qty * i.price, 0);
+  /* 客戶報價單：另開視窗，可直接修改內容（只改這張報價單，不會改到訂單），再列印另存 PDF；不含成本與毛利 */
+  function openQuote(orderNo, o, win) {
+    const w = win || window.open('', '_blank'); if (!w) { toast('瀏覽器擋住了報價單視窗，請允許彈出視窗'); return; }
+    const data = { no: orderNo, date: o.date, customer: o.customer.name, discount: n(o.discount), shipping: n(o.shipping), note: '',
+      items: o.items.map(i => ({ name: i.name + (i.gift ? '（贈品）' : ''), qty: n(i.qty), price: n(i.price) })) };
+    w.document.open();
     w.document.write(`<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>報價單 ${esc(orderNo)}</title>
-      <style>body{font-family:'Noto Sans TC',sans-serif;color:#1C1B22;margin:40px}h1{font-size:22px;margin:0}table{width:100%;border-collapse:collapse;margin:24px 0}th,td{padding:10px;border-bottom:1px solid #DCD6FB;font-size:14px;text-align:left}.r{text-align:right;font-variant-numeric:tabular-nums}.sub{color:#5D5B6A;font-size:13px}.tot{font-size:18px;font-weight:700}@media print{button{display:none}}</style></head><body>
-      <h1>信男藥局 報價單</h1><p class="sub">單號 ${esc(orderNo)} · 日期 ${esc(o.date)}</p>
-      <p>客戶：${esc(o.customer.name)}</p>
-      <table><thead><tr><th>品項</th><th class="r">數量</th><th class="r">單價</th><th class="r">小計</th></tr></thead><tbody>${rows}</tbody></table>
-      <p class="r">商品金額 ${money(goods)}${o.discount ? `　折扣 -${money(o.discount)}` : ''}${o.shipping ? `　運費 ${money(o.shipping)}` : ''}</p>
-      <p class="r tot">合計 $${money(goods - o.discount + o.shipping)}</p>
-      <button onclick="print()" style="padding:12px 20px;border:0;border-radius:14px;background:#1C1B22;color:#fff;font-size:14px">列印／另存 PDF</button></body></html>`);
+      <style>body{font-family:'Noto Sans TC',sans-serif;color:#1C1B22;margin:40px;max-width:820px}h1{font-size:22px;margin:0}
+      table{width:100%;border-collapse:collapse;margin:24px 0}th,td{padding:8px 10px;border-bottom:1px solid #DCD6FB;font-size:14px;text-align:left}
+      .r{text-align:right;font-variant-numeric:tabular-nums}.sub{color:#5D5B6A;font-size:13px}.tot{font-size:18px;font-weight:700}
+      input,textarea{font:inherit;color:inherit;border:1px solid transparent;border-radius:6px;background:#F6F4FF;padding:4px 6px;box-sizing:border-box}
+      input:focus,textarea:focus{outline:none;border-color:#7C6CF2;background:#fff}
+      td input{width:100%}td input.r{max-width:110px}.hint{background:#FFF7ED;color:#9A3412;padding:10px 14px;border-radius:10px;font-size:13px}
+      .x{border:0;background:none;color:#B42318;font-size:18px;cursor:pointer}.tool button{padding:10px 18px;border:0;border-radius:12px;font-size:14px;cursor:pointer;margin-right:8px}
+      @media print{.tool,.hint,.x,.xc{display:none}input,textarea{background:none;border:0;padding:0;resize:none}body{margin:20px}}</style></head><body>
+      <p class="hint">這張報價單可以直接點文字修改（品項、數量、單價、折扣、運費、備註），改完按「列印／另存 PDF」。這裡的修改不會改到系統裡的訂單。</p>
+      <h1>信男藥局 報價單</h1>
+      <p class="sub">單號 <input id="no" style="width:130px"> · 日期 <input id="date" style="width:120px"></p>
+      <p>客戶：<input id="cust" style="width:220px"></p>
+      <table><thead><tr><th>品項</th><th class="r" style="width:80px">數量</th><th class="r" style="width:110px">單價</th><th class="r" style="width:110px">小計</th><th class="xc" style="width:30px"></th></tr></thead><tbody id="rows"></tbody></table>
+      <div class="tool"><button id="add" style="background:#EEEBFF;color:#4B3FB8">＋ 新增一列</button></div>
+      <p class="r">商品金額 <span id="goods"></span>　折扣 -<input id="disc" class="r" style="width:90px">　運費 <input id="ship" class="r" style="width:90px"></p>
+      <p class="r tot">合計 $<span id="total"></span></p>
+      <p>備註：<br><textarea id="note" rows="3" style="width:100%"></textarea></p>
+      <div class="tool"><button onclick="print()" style="background:#1C1B22;color:#fff">列印／另存 PDF</button></div>
+      <script>
+      const D = ${JSON.stringify(data).replace(/</g, '\\u003c')};
+      const $ = id => document.getElementById(id), num = v => Number(String(v).replace(/[^0-9.\\-]/g, '')) || 0, fmt = v => Math.round(v).toLocaleString('en-US');
+      const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      $('no').value = D.no; $('date').value = D.date; $('cust').value = D.customer; $('disc').value = D.discount; $('ship').value = D.shipping;
+      function draw() {
+        $('rows').innerHTML = D.items.map((it, i) => '<tr><td><input data-i="'+i+'" data-k="name" value="'+esc(it.name)+'"></td><td class="r"><input class="r" data-i="'+i+'" data-k="qty" value="'+it.qty+'" inputmode="decimal"></td><td class="r"><input class="r" data-i="'+i+'" data-k="price" value="'+it.price+'" inputmode="decimal"></td><td class="r" id="s'+i+'"></td><td class="xc"><button class="x" data-del="'+i+'" title="刪除這列">×</button></td></tr>').join('');
+        calc();
+      }
+      function calc() {
+        let g = 0; D.items.forEach((it, i) => { const s = num(it.qty) * num(it.price); g += s; $('s' + i).textContent = fmt(s); });
+        $('goods').textContent = fmt(g); $('total').textContent = fmt(g - num($('disc').value) + num($('ship').value));
+      }
+      $('rows').oninput = e => { const t = e.target; if (t.dataset.k) { D.items[t.dataset.i][t.dataset.k] = t.value; calc(); } };
+      $('rows').onclick = e => { const b = e.target.closest('[data-del]'); if (b) { D.items.splice(+b.dataset.del, 1); draw(); } };
+      $('add').onclick = () => { D.items.push({ name: '', qty: 1, price: 0 }); draw(); $('rows').querySelector('tr:last-child input').focus(); };
+      $('disc').oninput = $('ship').oninput = calc;
+      draw();
+      <\/script></body></html>`);
     w.document.close();
   }
 

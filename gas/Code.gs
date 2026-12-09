@@ -335,9 +335,9 @@ function saveQuoteDoc_(doc, user) {
   const items = (doc.items || []).filter(i => str(i.name)).map(i => ({ name: str(i.name), unit: str(i.unit), qty: num_(i.qty), price: num_(i.price) }));
   const clean = { orderNo: str(doc.orderNo), date: str(doc.date), customer: str(doc.customer), contact: str(doc.contact), phone: str(doc.phone),
     address: str(doc.address), tax: doc.tax === 'B2B' ? 'B2B' : 'B2C', items, shipping: num_(doc.shipping), note: str(doc.note), payment: str(doc.payment) };
-  // B2B：單價未稅另加 5%；B2C：單價已含稅
+  // 價格一律含稅（未稅與稅額由總計回推）
   const sum = items.reduce((a, i) => a + i.qty * i.price, 0) + clean.shipping;
-  const total = clean.tax === 'B2B' ? sum + Math.round(sum * 0.05) : sum;
+  const total = sum;
   const row = { 訂單編號: clean.orderNo, 客戶: clean.customer, 合計: total, 內容: JSON.stringify(clean), 更新時間: now_(), 更新人: user.name };
   const t = readTable_(SHEETS.quoteDocs), old = t.rows.find(r => String(r['訂單編號']) === clean.orderNo);
   if (old) updateRow_(t, old._row, row); else appendRow_(SHEETS.quoteDocs, row);

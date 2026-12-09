@@ -665,7 +665,7 @@
   }
 
   /* ---------- 報價單：在系統內修改、儲存，再匯出 PDF（不含成本、毛利、折扣；不會改到訂單） ----------
-   * 稅別：B2B＝單價為未稅，另加 5% 營業稅；B2C＝單價已含稅，由總計拆出未稅與稅額 */
+   * 價格一律為含稅，由總計回推未稅與營業稅；B2B 報價單列出未稅／營業稅／總計，B2C 只列總計（含稅） */
   const QUOTE_VALID = '＊本報價單30天內有效';
   function quoteDoc(orderNo) {
     const r = (S.data.quoteDocs || []).find(x => String(x.訂單編號) === String(orderNo));
@@ -681,7 +681,7 @@
   }
   function quoteCalc(q) {
     const sum = q.items.reduce((a, i) => a + n(i.qty) * n(i.price), 0) + n(q.shipping);
-    if (q.tax === 'B2B') { const tax = Math.round(sum * 0.05); return { net: sum, tax, total: sum + tax }; }
+    // 一律視為含稅金額回推：未稅＝總計÷1.05（四捨五入），營業稅＝總計－未稅
     const net = Math.round(sum / 1.05); return { net, tax: sum - net, total: sum };
   }
   function viewQuote() {
@@ -695,7 +695,7 @@
         <span class="sub num">訂單 ${esc(o.訂單編號)}${saved ? ` · 上次儲存 ${esc(String(saved._at || '').slice(0, 16))} ${esc(saved._by || '')}` : ' · 尚未修改過，內容來自訂單'}${S.qdDirty ? ' · <b style="color:#b45309">有未儲存的修改</b>' : ''}</span></div>
         <button class="btn" data-q="back">← 回訂單</button></header>
       <div class="card qedit">
-        <div class="pills" role="group" aria-label="稅別">${[['B2B', 'B2B（單價未稅，另加 5% 稅）'], ['B2C', 'B2C（單價已含稅）']].map(([v, t]) => `<button class="pill ${q.tax === v ? 'on' : ''}" data-tax="${v}" aria-pressed="${q.tax === v}">${t}</button>`).join('')}</div>
+        <div class="pills" role="group" aria-label="稅別">${[['B2B', 'B2B（列出未稅與營業稅）'], ['B2C', 'B2C（只列含稅總計）']].map(([v, t]) => `<button class="pill ${q.tax === v ? 'on' : ''}" data-tax="${v}" aria-pressed="${q.tax === v}">${t}</button>`).join('')}</div>
         <div class="qgrid">${fld('customer', '客戶名稱')}${fld('date', '報價日期')}${fld('contact', '聯絡人')}${fld('phone', '聯絡電話')}${fld('address', '送貨地址', true)}</div>
         <table class="qtab"><thead><tr><th>品項</th><th>單位</th><th class="r">價格</th><th class="r">數量</th><th class="r">小計</th><th></th></tr></thead>
           <tbody>${q.items.map((it, i) => `<tr><td><input data-i="${i}" data-k="name" value="${esc(it.name)}" placeholder="品項名稱" aria-label="品項名稱"></td>
@@ -749,36 +749,61 @@
     };
     $main().onclick = onClick; $side().onclick = onClick;
   }
+  /* 報價單列印頁：韓系簡約風（大量留白、細線、柔和米灰色調，不用格線表格） */
   function printQuote(q, w) {
     const c = quoteCalc(q);
     const lines = q.items.map(i => [i.name, i.unit || '', n(i.price), n(i.qty)]);
     if (n(q.shipping)) lines.push(['運費', '', n(q.shipping), 1]);
-    const rows = lines.map((l, i) => `<tr><td class="c">${i + 1}</td><td>${esc(l[0])}</td><td class="c">${esc(l[1])}</td><td class="r">$${money(l[2])}</td><td class="r">${esc(l[3])}</td><td class="r">${money(l[2] * l[3])}</td></tr>`).join('')
-      + Array.from({ length: Math.max(0, 8 - lines.length) }, (_, k) => `<tr><td class="c">${lines.length + k + 1}</td><td></td><td></td><td></td><td></td><td></td></tr>`).join('');
+    const rows = lines.map((l, i) => `<div class="it"><span class="no">${String(i + 1).padStart(2, '0')}</span>
+      <span class="nm">${esc(l[0])}</span><span class="up">$${money(l[2])}${l[1] ? ` <i>/ ${esc(l[1])}</i>` : ''}</span><span class="qt">× ${esc(l[3])}</span><span class="am">${money(l[2] * l[3])}</span></div>`).join('');
+    const info = [['客戶名稱', q.customer], ['聯絡人', q.contact], ['聯絡電話', q.phone], ['送貨地址', q.address]];
     w.document.open();
     w.document.write(`<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>報價單 ${esc(q.orderNo)}</title>
-      <style>body{font-family:'Noto Sans TC',sans-serif;color:#1C1B22;margin:36px auto;max-width:760px;font-size:14px}
-      h1{font-size:26px;text-align:center;margin:0 0 20px;letter-spacing:4px}
-      .info{display:grid;grid-template-columns:90px 1fr 90px 130px;row-gap:6px;margin-bottom:16px}.info b{font-weight:500;color:#5D5B6A}
-      table{width:100%;border-collapse:collapse}th,td{border:1px solid #1C1B22;padding:6px 8px;height:20px}th{font-weight:500;background:#F3F3F3}
-      .r{text-align:right;font-variant-numeric:tabular-nums}.c{text-align:center}
-      .sum td{border:1px solid #1C1B22}.sum .lbl{text-align:center;font-weight:500}.tot td{background:#FFF59D;font-weight:700}
-      .foot{display:grid;grid-template-columns:90px 1fr;row-gap:6px;margin-top:16px}.red{color:#C62828}
-      @media print{button{display:none}body{margin:16px auto}}</style></head><body>
-      <h1>信男藥局報價單</h1>
-      <div class="info"><span></span><span></span><b>報價日期</b><span>${esc(String(q.date || '').replace(/-/g, '/'))}</span>
-        <b>客戶名稱</b><span>${esc(q.customer)}</span><span></span><span></span>
-        <b>聯絡人</b><span>${esc(q.contact || '')}</span><span></span><span></span>
-        <b>聯絡電話</b><span>${esc(q.phone || '')}</span><span></span><span></span>
-        <b>送貨地址</b><span style="grid-column:span 3">${esc(q.address || '')}</span></div>
-      <table><thead><tr><th style="width:44px">項次</th><th>名稱</th><th style="width:56px">單位</th><th style="width:96px">價格</th><th style="width:64px">數量</th><th style="width:96px">小計</th></tr></thead><tbody>${rows}</tbody>
-        <tbody class="sum"><tr><td colspan="4" style="border:0"></td><td class="lbl">未稅金額</td><td class="r">${money(c.net)}</td></tr>
-        <tr><td colspan="4" style="border:0"></td><td class="lbl">營業稅</td><td class="r">${money(c.tax)}</td></tr>
-        <tr class="tot"><td colspan="4" style="border:0;background:none"></td><td class="lbl">總計</td><td class="r">${money(c.total)}</td></tr></tbody></table>
-      <div class="foot"><b class="red">備註：</b><span class="red">${esc(q.note || '')}</span>
-        <span style="grid-column:span 2">${QUOTE_VALID}</span>
-        <b>付款方式</b><span>${esc(q.payment || '')}</span></div>
-      <p style="margin-top:24px"><button onclick="print()" style="padding:12px 20px;border:0;border-radius:14px;background:#1C1B22;color:#fff;font-size:14px">列印／另存 PDF</button></p></body></html>`);
+      <style>
+      @page{size:A4;margin:18mm 16mm}
+      *{box-sizing:border-box}
+      body{font-family:'Pretendard','Noto Sans TC','PingFang TC',sans-serif;color:#2B2B2B;background:#fff;margin:48px auto;max-width:720px;padding:0 28px;font-size:13.5px;line-height:1.6;letter-spacing:.01em}
+      .top{display:flex;justify-content:space-between;align-items:flex-end;padding-bottom:28px;border-bottom:1px solid #2B2B2B}
+      .eyebrow{font-size:11px;letter-spacing:.32em;color:#9A948C;text-transform:uppercase}
+      h1{font-size:28px;font-weight:600;margin:6px 0 0;letter-spacing:.06em}
+      .meta{text-align:right;font-size:12px;color:#77716A;display:flex;flex-direction:column;gap:2px}
+      .meta b{color:#2B2B2B;font-weight:500;font-variant-numeric:tabular-nums}
+      .to{display:grid;grid-template-columns:88px 1fr;row-gap:10px;margin:32px 0 40px}
+      .to span:nth-child(odd){color:#9A948C;font-size:12px}
+      .sec{font-size:11px;letter-spacing:.28em;color:#9A948C;margin-bottom:6px}
+      .it{display:grid;grid-template-columns:36px 1fr auto 64px 96px;align-items:baseline;gap:12px;padding:16px 0;border-bottom:1px solid #EEEAE4}
+      .no{color:#BDB6AC;font-size:11px;font-variant-numeric:tabular-nums}
+      .nm{font-weight:500}
+      .up,.qt{color:#77716A;font-variant-numeric:tabular-nums;font-size:12.5px;text-align:right}
+      .up i{font-style:normal;color:#BDB6AC}
+      .am{text-align:right;font-variant-numeric:tabular-nums;font-weight:500}
+      .sum{margin:28px 0 0 auto;width:280px;display:flex;flex-direction:column;gap:8px}
+      .sum div{display:flex;justify-content:space-between;color:#77716A;font-variant-numeric:tabular-nums}
+      .sum .tot{margin-top:8px;padding:16px 18px;background:#F6F3EE;border-radius:14px;color:#2B2B2B;align-items:baseline}
+      .sum .tot b{font-size:22px;font-weight:600;letter-spacing:.02em}
+      .foot{margin-top:48px;padding-top:24px;border-top:1px solid #EEEAE4;display:grid;grid-template-columns:88px 1fr;row-gap:10px;font-size:12.5px}
+      .foot span:nth-child(odd){color:#9A948C;font-size:12px}
+      .valid{grid-column:span 2;color:#9A948C;font-size:12px;margin-top:6px}
+      .brand{margin-top:56px;text-align:center;font-size:11px;letter-spacing:.3em;color:#BDB6AC}
+      .pbtn{display:block;margin:32px auto 0;padding:12px 28px;border:0;border-radius:999px;background:#2B2B2B;color:#fff;font-size:13px;letter-spacing:.08em;cursor:pointer}
+      @media print{.pbtn{display:none}body{margin:0 auto;padding:0}}
+      </style></head><body>
+      <div class="top"><div><div class="eyebrow">Quotation</div><h1>信男藥局 報價單</h1></div>
+        <div class="meta"><span>報價日期 <b>${esc(String(q.date || '').replace(/-/g, '.'))}</b></span><span>單號 <b>${esc(q.orderNo)}</b></span></div></div>
+      <div class="to">${info.map(([k, v]) => `<span>${k}</span><span>${esc(v || '')}</span>`).join('')}</div>
+      <div class="sec">ITEMS</div>
+      ${rows}
+      <div class="sum">
+        ${q.tax === 'B2B' ? `<div><span>未稅金額</span><span>${money(c.net)}</span></div><div><span>營業稅 5%</span><span>${money(c.tax)}</span></div>` : ''}
+        <div class="tot"><span>總計${q.tax === 'B2B' ? '' : '（含稅）'}</span><b>$${money(c.total)}</b></div>
+      </div>
+      <div class="foot">
+        <span>備註</span><span>${esc(q.note || '—')}</span>
+        <span>付款方式</span><span>${esc(q.payment || '—')}</span>
+        <span class="valid">＊本報價單30天內有效</span>
+      </div>
+      <div class="brand">XINNAN PHARMACY</div>
+      <button class="pbtn" onclick="print()">列印／另存 PDF</button></body></html>`);
     w.document.close();
   }
 

@@ -81,6 +81,7 @@
           });
           return ok({ orderNo: no, customerId: c.客戶ID, total });
         }
+        if (action === 'markComplete') { const o = D.orders.find(x => x.訂單編號 === p.orderNo); o.出貨狀態 = '已完成'; D.shipments.filter(x => x.訂單編號 === p.orderNo).forEach(x => { x.貨況 = '已完成'; x.最後更新 = todayStr(); }); return ok({}); }
         if (action === 'shipOrder') {
           const o = D.orders.find(x => x.訂單編號 === p.shipment.orderNo); const date = p.shipment.date || todayStr();
           Object.assign(o, { 物流商: p.shipment.carrier, 物流單號: p.shipment.trackingNo, 出貨狀態: '已出貨' });
@@ -161,7 +162,7 @@
   const orderItems = no => S.data.items.filter(i => i.訂單編號 === no);
   const statusTag = o => {
     if (o.付款狀態 === '待付款' && o.出貨狀態 === '待出貨') return '<span class="tag t-pay">待付款</span>';
-    const m = { 待出貨: 't-wait', 已出貨: 't-ship', 配送中: 't-ship', 已取貨: 't-done', 已送達: 't-done' }[o.出貨狀態] || 't-done';
+    const m = { 待出貨: 't-wait', 已出貨: 't-ship', 配送中: 't-ship', 已取貨: 't-done', 已送達: 't-done', 已完成: 't-done' }[o.出貨狀態] || 't-done';
     return `<span class="tag ${m}">${esc(o.出貨狀態 || '—')}</span>`;
   };
   function remindersDue() {
@@ -220,7 +221,7 @@
     const all = S.data.orders.slice().sort((a, b) => String(b.訂單編號).localeCompare(String(a.訂單編號)));
     const F = {
       全部: () => true, 待付款: o => o.付款狀態 === '待付款', 待出貨: o => o.出貨狀態 === '待出貨',
-      配送中: o => /已出貨|配送中/.test(o.出貨狀態), B2B: o => o.類型 === 'B2B'
+      配送中: o => /已出貨|配送中/.test(o.出貨狀態), 已完成: o => /已完成|已取貨|已送達/.test(o.出貨狀態), B2B: o => o.類型 === 'B2B'
     };
     const q = S.q.trim().toLowerCase();
     const list = all.filter(F[S.filter]).filter(o => !q || [o.客戶, o.客戶電話, o.收件人, o.物流單號, o.訂單編號].join(' ').toLowerCase().includes(q));
@@ -249,6 +250,7 @@
     const pays = S.data.payments.filter(p => p.訂單編號 === o.訂單編號);
     const ev = [];
     ships.forEach(s => ev.push([s.出貨日期, `已出貨（${s.物流商} ${s.物流單號 || ''}）`]));
+    if (/已完成|已取貨|已送達/.test(o.出貨狀態)) ev.push([(ships.map(s => s.最後更新).filter(Boolean).sort().pop()) || '', o.出貨狀態]);
     pays.forEach(p => ev.push([p.收款日期, '已收款']));
     ev.push([o.訂單日期, '建單']);
     ev.sort((a, b) => String(b[0]).localeCompare(String(a[0])));
@@ -274,12 +276,14 @@
       </div>
       <div class="btns">
         ${o.出貨狀態 === '待出貨' ? `<button class="btn" data-act="toShip">出貨</button>` : `<a class="btn" style="display:flex;align-items:center;justify-content:center;text-decoration:none;color:var(--ink)" href="${trackUrl(o)}" target="_blank" rel="noopener">查詢貨況</a>`}
+        ${/已出貨|配送中/.test(o.出貨狀態) ? `<button class="btn" data-act="complete">標記已完成</button>` : ''}
         ${o.付款狀態 !== '已付款' ? `<button class="btn dark" data-act="paid">標記已收款</button>` : `<button class="btn dark" disabled>已收款</button>`}
       </div>`;
     side.onclick = e => {
       const b = e.target.closest('[data-act]'); if (!b) return;
       if (b.dataset.act === 'close') { S.sel = null; viewOrders(); }
       if (b.dataset.act === 'toShip') go('ship', o.訂單編號);
+      if (b.dataset.act === 'complete') run(b, async () => { await write('markComplete', { orderNo: o.訂單編號 }); toast('已標記完成：' + o.訂單編號); render(); });
       if (b.dataset.act === 'paid') run(b, async () => { await write('markPaid', { payment: { orderNo: o.訂單編號 } }); toast('已標記收款'); render(); });
     };
   }

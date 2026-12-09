@@ -16,7 +16,7 @@ const SHEETS = {
 const SESSION_HOURS = 6;
 const REMIND_DAYS_BEFORE = 5;
 const TZ = 'Asia/Taipei';
-const WRITE_ACTIONS = ['createOrder', 'shipOrder', 'markPaid', 'updateReminder'];
+const WRITE_ACTIONS = ['createOrder', 'shipOrder', 'markPaid', 'markComplete', 'updateReminder'];
 
 /* ---------------- 入口 ---------------- */
 
@@ -48,12 +48,14 @@ function doPost(e) {
       createOrder: () => withLock_(() => createOrder_(body.order, user)),
       shipOrder: () => withLock_(() => shipOrder_(body.shipment, user)),
       markPaid: () => withLock_(() => markPaid_(body.payment, user)),
+      markComplete: () => withLock_(() => markComplete_(body.orderNo, user)),
       updateReminder: () => withLock_(() => updateReminder_(body.reminder, user)),
       changePassword: () => changePassword_(user, body.oldPassword, body.newPassword),
       // 管理者
       addStaff: () => adminOnly_(user, () => addStaff_(body.name, body.role, body.password)),
       resetPassword: () => adminOnly_(user, () => setPassword_(body.name, body.password)),
       setStaffActive: () => adminOnly_(user, () => setStaffActive_(body.name, body.active)),
+      bulkComplete: () => adminOnly_(user, () => withLock_(() => bulkComplete_(user, !!body.dryRun))),
       listStaffAdmin: () => adminOnly_(user, () => readTable_(SHEETS.staff).rows.map(r => ({ 姓名: r['姓名'], 角色: r['角色'], 啟用: r['啟用'] })))
     };
     if (!handlers[action]) return json_({ ok: false, error: '未知的操作：' + action });
@@ -313,6 +315,37 @@ function productIndex_() {
   return out;
 }
 
+/**
+ * 一次性整理舊訂單進度（管理者）：訂單日期早於今天的訂單
+ * - 出貨狀態一律改為「已完成」
+ * - 付款狀態「待付款」改為「已付款」
+ * 今天建立的訂單不動。dryRun 只回傳會變動的清單，不寫入。
+ */
+function bulkComplete_(user, dryRun) {
+  const t = readTable_(SHEETS.orders);
+  const cPay = t.headers.indexOf('付款狀態'), cShip = t.headers.indexOf('出貨狀態');
+  if (cPay < 0 || cShip < 0) throw new Error('訂單分頁找不到付款狀態／出貨狀態欄');
+  const changes = [];
+  t.rows.forEach(r => {
+    const imported = r['資料來源'] === '舊表匯入';
+    const pay = r['付款狀態'], ship = r['出貨狀態'];
+    const past = String(r['訂單日期'] || '') < today_() && String(r['訂單編號'] || '').slice(0, 8) !== today_().replace(/-/g, '');
+    const newPay = past && pay === '待付款' ? '已付款' : pay;
+    const newShip = past && ship !== '已完成' ? '已完成' : ship;
+    if (newPay !== pay || newShip !== ship) changes.push({ row: r._row, no: r['訂單編號'], date: r['訂單日期'], imported, pay, newPay, ship, newShip });
+  });
+  if (!dryRun && changes.length) {
+    const first = 2, n = t.sh.getLastRow() - 1;
+    const payR = t.sh.getRange(first, cPay + 1, n, 1), shipR = t.sh.getRange(first, cShip + 1, n, 1);
+    const payV = payR.getValues(), shipV = shipR.getValues();
+    changes.forEach(c => { payV[c.row - first][0] = c.newPay; shipV[c.row - first][0] = c.newShip; });
+    payR.setValues(payV); shipR.setValues(shipV);
+    dropCache_(SHEETS.orders);
+    log_(user, '整理舊訂單', '改為完成 ' + changes.length + ' 筆：' + changes.map(c => c.no).join('、').slice(0, 400));
+  }
+  return { dryRun, count: changes.length, changes: changes.map(c => ({ no: c.no, date: c.date, imported: c.imported, pay: c.pay + (c.pay !== c.newPay ? '→' + c.newPay : ''), ship: c.ship + (c.ship !== c.newShip ? '→' + c.newShip : '') })) };
+}
+
 /* ---------------- 建單 ---------------- */
 
 function createOrder_(o, user) {
@@ -401,6 +434,19 @@ function markPaid_(p, user) {
   updateRow_(orders, r._row, { 付款狀態: '已付款' });
   log_(user, '收款', p.orderNo);
   return { paymentId: id };
+}
+
+/** 已出貨／配送中 → 已完成（同時更新出貨紀錄的貨況） */
+function markComplete_(orderNo, user) {
+  const orders = readTable_(SHEETS.orders);
+  const r = orders.rows.find(x => x['訂單編號'] === orderNo);
+  if (!r) throw new Error('找不到訂單：' + orderNo);
+  if (r['出貨狀態'] === '待出貨') throw new Error('這張訂單還沒出貨，請先到「出貨」填物流單號');
+  updateRow_(orders, r._row, { 出貨狀態: '已完成' });
+  const ships = readTable_(SHEETS.shipments);
+  ships.rows.filter(x => x['訂單編號'] === orderNo).forEach(x => updateRow_(ships, x._row, { 貨況: '已完成', 最後更新: today_() }));
+  log_(user, '完成', orderNo);
+  return {};
 }
 
 /* ---------------- 奶水回購提醒 ---------------- */

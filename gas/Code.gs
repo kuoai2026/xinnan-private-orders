@@ -10,13 +10,13 @@ const SHEETS = {
   orders: '訂單', items: '訂單明細', customers: '客戶', quotes: '報價紀錄',
   products: '商品', aliases: '商品別名', payments: '收款紀錄', shipments: '出貨紀錄',
   settings: '設定', staff: '人員', reminders: '回購提醒', milk: '奶水品項',
-  priceTable: '報價表', log: '操作紀錄', lineLog: 'LINE群組紀錄'
+  priceTable: '報價表', quoteDocs: '報價單', log: '操作紀錄', lineLog: 'LINE群組紀錄'
 };
 
 const SESSION_HOURS = 6;
 const REMIND_DAYS_BEFORE = 5;
 const TZ = 'Asia/Taipei';
-const WRITE_ACTIONS = ['createOrder', 'shipOrder', 'markPaid', 'markComplete', 'updateReminder'];
+const WRITE_ACTIONS = ['createOrder', 'shipOrder', 'markPaid', 'markComplete', 'updateReminder', 'saveQuoteDoc'];
 
 /* ---------------- 入口 ---------------- */
 
@@ -49,6 +49,7 @@ function doPost(e) {
       shipOrder: () => withLock_(() => shipOrder_(body.shipment, user)),
       markPaid: () => withLock_(() => markPaid_(body.payment, user)),
       markComplete: () => withLock_(() => markComplete_(body.orderNo, user)),
+      saveQuoteDoc: () => withLock_(() => saveQuoteDoc_(body.doc, user)),
       updateReminder: () => withLock_(() => updateReminder_(body.reminder, user)),
       changePassword: () => changePassword_(user, body.oldPassword, body.newPassword),
       // 管理者
@@ -269,7 +270,7 @@ function bootstrap_(user) {
   return {
     user, settings, orders: T(SHEETS.orders), items: T(SHEETS.items), customers: T(SHEETS.customers), quotes: T(SHEETS.quotes),
     shipments: T(SHEETS.shipments), payments: T(SHEETS.payments), reminders: O(SHEETS.reminders), milk: O(SHEETS.milk),
-    priceTable: O(SHEETS.priceTable), aliases: O(SHEETS.aliases), remindDaysBefore: REMIND_DAYS_BEFORE, today: today_()
+    priceTable: O(SHEETS.priceTable), quoteDocs: O(SHEETS.quoteDocs), aliases: O(SHEETS.aliases), remindDaysBefore: REMIND_DAYS_BEFORE, today: today_()
   };
 }
 
@@ -323,6 +324,26 @@ function productIndex_() {
  * - 付款狀態「待付款」「待確認」「未付款」改為「已付款」
  * 今天建立的訂單不動。dryRun 只回傳會變動的清單，不寫入。
  */
+/* 報價單（可修改、儲存）：每張訂單一列，內容存 JSON；只影響報價單，不改訂單。報價單不列折扣。 */
+function saveQuoteDoc_(doc, user) {
+  if (!doc || !doc.orderNo) throw new Error('缺少訂單編號');
+  const ss = SpreadsheetApp.getActive(); const H = ['訂單編號', '客戶', '合計', '內容', '更新時間', '更新人'];
+  let sh = ss.getSheetByName(SHEETS.quoteDocs);
+  if (!sh) { sh = ss.insertSheet(SHEETS.quoteDocs); sh.getRange(1, 1, 1, H.length).setValues([H]); sh.setFrozenRows(1); }
+  const str = v => String(v == null ? '' : v).trim();
+  const items = (doc.items || []).filter(i => str(i.name)).map(i => ({ name: str(i.name), unit: str(i.unit), qty: num_(i.qty), price: num_(i.price) }));
+  const clean = { orderNo: str(doc.orderNo), date: str(doc.date), customer: str(doc.customer), contact: str(doc.contact), phone: str(doc.phone),
+    address: str(doc.address), tax: doc.tax === 'B2B' ? 'B2B' : 'B2C', items, shipping: num_(doc.shipping), note: str(doc.note), payment: str(doc.payment) };
+  // B2B：單價未稅另加 5%；B2C：單價已含稅
+  const sum = items.reduce((a, i) => a + i.qty * i.price, 0) + clean.shipping;
+  const total = clean.tax === 'B2B' ? sum + Math.round(sum * 0.05) : sum;
+  const row = { 訂單編號: clean.orderNo, 客戶: clean.customer, 合計: total, 內容: JSON.stringify(clean), 更新時間: now_(), 更新人: user.name };
+  const t = readTable_(SHEETS.quoteDocs), old = t.rows.find(r => String(r['訂單編號']) === clean.orderNo);
+  if (old) updateRow_(t, old._row, row); else appendRow_(SHEETS.quoteDocs, row);
+  log_(user, '儲存報價單', clean.orderNo + ' 合計 ' + total);
+  return clean;
+}
+
 /* 從「商品」主檔把指定品牌整批加進報價表（不含圖片）。
  * 同名（忽略｜∣|/空白差異）只加一次；報價表已有的貨號或品名跳過；不動既有列。 */
 function importPriceItems_(user, brands, category, dryRun) {

@@ -132,3 +132,19 @@ details summary{cursor:pointer}
 .linkrow:hover{background:var(--tint)}
 .upnote{font-size:12px;color:#b45309;background:#fff7ed;border-radius:6px;padding:3px 8px;align-self:flex-start;font-variant-numeric:tabular-nums}
 .upnote.big{font-size:13px;padding:6px 10px}
+.qedit{display:flex;flex-direction:column;gap:14px}
+.qrow2{display:grid;grid-template-columns:1fr 180px;gap:12px}
+.qtab{width:100%;border-collapse:collapse}
+.qtab th{font-size:12px;color:var(--sub,#5D5B6A);font-weight:500;text-align:left;padding:6px 4px}
+.qtab th.r,.qtab td.r{text-align:right}
+.qtab td{padding:4px;border-bottom:1px solid var(--bg)}
+.qtab td:nth-child(3),.qtab td:nth-child(4),.qtab td:nth-child(5){width:96px}
+.qedit input,.qedit textarea{width:100%;box-sizing:border-box;font:inherit;border:1px solid transparent;border-radius:10px;background:var(--bg);padding:8px 10px;min-height:40px}
+.qedit input:focus,.qedit textarea:focus{outline:none;border-color:var(--accent,#7C6CF2);background:#fff}
+.qedit input.r{text-align:right}
+.qedit .x{border:0;background:none;color:#B42318;font-size:20px;cursor:pointer;min-height:40px}
+.qsum{display:flex;flex-direction:column;gap:8px;align-self:flex-end;width:320px}
+.qsum input{width:120px}
+.qgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.qgrid .field.wide{grid-column:span 2}
+.qtab td:nth-child(2){width:64px}.qtab td:nth-child(6){width:32px}

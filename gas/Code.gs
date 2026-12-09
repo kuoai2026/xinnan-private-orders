@@ -330,7 +330,7 @@ function importPriceItems_(user, brands, category, dryRun) {
   const prod = readTable_(SHEETS.products);
   const pick = re => prod.headers.find(h => re.test(h)) || '';
   const kSku = prod.headers.indexOf('商品貨號') >= 0 ? '商品貨號' : pick(/貨號|編號|SKU/i);
-  const kName = pick(/商品名稱|品名|名稱/), kCost = pick(/成本/), kPrice = pick(/售價|定價|價格/);
+  const kName = pick(/商品名稱|品名|名稱/), kCost = pick(/成本/), kPrivate = pick(/私下標準價/), kList = pick(/蝦皮售價|售價|定價/);
   const pt = readTable_(SHEETS.priceTable);
   const key = s => String(s || '').replace(/[｜∣|\/\s　_\-]/g, '').toLowerCase();
   const haveSku = new Set(pt.rows.map(r => String(r['對應蝦皮貨號'] || '')).filter(Boolean));
@@ -345,10 +345,10 @@ function importPriceItems_(user, brands, category, dryRun) {
     if (add.some(a => key(a.品名) === key(name))) { skipped.重複++; return; }
     const m = /(\d+)\s*入/.exec(name);
     add.push({ 品項ID: 'Q' + String(++maxQ).padStart(3, '0'), 品牌: brand, 分類: category, 品名: name, 組合: m ? m[1] + '入' : '',
-      '進價（整組）': kCost ? r[kCost] : '', 門市售價: kPrice ? r[kPrice] : '', 對應蝦皮貨號: sku });
+      '進價（整組）': kCost ? r[kCost] : '', 門市售價: kPrivate ? r[kPrivate] : '', 定價: kList ? r[kList] : '', 對應蝦皮貨號: sku });
   });
   const byBrand = {}; add.forEach(a => byBrand[a.品牌] = (byBrand[a.品牌] || 0) + 1);
-  if (dryRun) return { productHeaders: prod.headers, priceCol: kPrice, count: add.length, byBrand, skipped, sample: add.slice(0, 5) };
+  if (dryRun) return { productHeaders: prod.headers, priceCols: [kPrivate, kList], count: add.length, byBrand, skipped, sample: add.slice(0, 5) };
   if (add.length) {
     const sh = pt.sh, start = sh.getLastRow() + 1;
     sh.getRange(start, 1, add.length, pt.headers.length).setValues(add.map(a => pt.headers.map(h => (h in a ? a[h] : ''))));

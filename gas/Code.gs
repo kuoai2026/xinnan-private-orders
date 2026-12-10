@@ -58,6 +58,7 @@ function doPost(e) {
       setStaffActive: () => adminOnly_(user, () => setStaffActive_(body.name, body.active)),
       setPlannedPrices: () => adminOnly_(user, () => withLock_(() => setPlannedPrices_(user, body.list || []))),
       setPriceFields: () => adminOnly_(user, () => withLock_(() => setPriceFields_(user, body.list || [], body.label || ''))),
+      addPriceRows: () => adminOnly_(user, () => withLock_(() => addPriceRows_(user, body.rows || [], !!body.dryRun))),
       importPriceItems: () => adminOnly_(user, () => withLock_(() => importPriceItems_(user, body.brands || [], body.category || '', !!body.dryRun))),
       bulkComplete: () => adminOnly_(user, () => withLock_(() => bulkComplete_(user, !!body.dryRun))),
       listStaffAdmin: () => adminOnly_(user, () => readTable_(SHEETS.staff).rows.map(r => ({ 姓名: r['姓名'], 角色: r['角色'], 啟用: r['啟用'] })))
@@ -380,9 +381,30 @@ function importPriceItems_(user, brands, category, dryRun) {
   return { added: add.length, byBrand, skipped };
 }
 
+/* 報價表手動新增品項（例：倍速贈罐）。rows: [{ 品牌, 分類, 品名, 組合, ... }]；品名＋組合已存在就略過，品項ID 接續 Q### */
+function addPriceRows_(user, rows, dryRun) {
+  const pt = readTable_(SHEETS.priceTable);
+  const key = r => (String(r['品名'] || '') + '#' + String(r['組合'] || '')).replace(/\s/g, '');
+  const have = new Set(pt.rows.map(key));
+  let maxQ = 0; pt.rows.forEach(r => { const m = /^Q(\d+)$/.exec(r['品項ID'] || ''); if (m) maxQ = Math.max(maxQ, +m[1]); });
+  const add = [], skipped = [];
+  rows.forEach(r => {
+    if (!r['品名']) return;
+    if (have.has(key(r))) { skipped.push(r['品名']); return; }
+    have.add(key(r)); add.push(Object.assign({}, r, { 品項ID: 'Q' + String(++maxQ).padStart(3, '0') }));
+  });
+  const extra = [...new Set(add.reduce((a, r) => a.concat(Object.keys(r)), []))].filter(h => pt.headers.indexOf(h) < 0);
+  if (dryRun) return { count: add.length, skipped, unknownCols: extra, sample: add.slice(0, 3) };
+  if (extra.length) throw new Error('報價表沒有欄位：' + extra.join('、'));
+  if (add.length) pt.sh.getRange(pt.sh.getLastRow() + 1, 1, add.length, pt.headers.length).setValues(add.map(a => pt.headers.map(h => (h in a ? a[h] : ''))));
+  dropCache_(SHEETS.priceTable);
+  log_(user, '報價表新增品項', add.map(a => a.品名).join('、'));
+  return { added: add.length, ids: add.map(a => a.品項ID), skipped };
+}
+
 /* 報價表批次填價格欄（只限下列欄位；欄位不存在就加在最後）。list: [{ id: 品項ID, fields: { 私下報價: 110 } }] */
 function setPriceFields_(user, list, label) {
-  const ALLOW = ['私下報價', '門市售價', '預計新進價', '預計新售價'];
+  const ALLOW = ['私下報價', '門市售價', '預計新進價', '預計新售價', '常態成本', '合清成本', '搭贈說明'], TEXT = ['搭贈說明'];
   const sh = sheet_(SHEETS.priceTable);
   const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
   const need = [...new Set(list.reduce((a, x) => a.concat(Object.keys(x.fields || {})), []))];
@@ -390,7 +412,7 @@ function setPriceFields_(user, list, label) {
   const t = readTable_(SHEETS.priceTable); let done = 0;
   list.forEach(x => {
     const r = t.rows.find(r => r['品項ID'] === x.id); if (!r) return;
-    const patch = {}; Object.keys(x.fields).forEach(k => patch[k] = x.fields[k] === '' ? '' : num_(x.fields[k]));
+    const patch = {}; Object.keys(x.fields).forEach(k => patch[k] = x.fields[k] === '' || TEXT.indexOf(k) >= 0 ? x.fields[k] : num_(x.fields[k]));
     updateRow_(t, r._row, patch); done++;
   });
   dropCache_(SHEETS.priceTable);

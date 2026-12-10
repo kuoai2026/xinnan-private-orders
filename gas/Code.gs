@@ -63,6 +63,7 @@ function doPost(e) {
       setPriceFields: () => adminOnly_(user, () => withLock_(() => setPriceFields_(user, body.list || [], body.label || ''))),
       setPriceCols: () => adminOnly_(user, () => setPriceCols_(user, body.cols || [])),
       addPriceColumn: () => adminOnly_(user, () => withLock_(() => addPriceColumn_(user, body.name))),
+      remapBatches: () => adminOnly_(user, () => withLock_(() => remapBatches_(user, !!body.dryRun))),
       importBatches: () => adminOnly_(user, () => withLock_(() => importBatches_(user, !!body.dryRun, body.map || {}))),
       addPriceRows: () => adminOnly_(user, () => withLock_(() => addPriceRows_(user, body.rows || [], !!body.dryRun))),
       importPriceItems: () => adminOnly_(user, () => withLock_(() => importPriceItems_(user, body.brands || [], body.category || '', !!body.dryRun))),
@@ -433,6 +434,20 @@ function deleteBatch_(id, user) {
   log_(user, '刪除效期批次', r['品名'] + ' 效期 ' + r['效期'] + ' 數量 ' + r['數量']);
   return { id };
 }
+/* 貨號 → 報價表品項（主要貨號＋「其他貨號」，以頓號／逗號／空白分隔） */
+function skuIndex_(pt, out) {
+  pt.forEach(r => String(r['其他貨號'] || '').split(/[、,，\s]+/).concat([String(r['對應蝦皮貨號'] || '')]).map(x => x.trim()).filter(Boolean).forEach(k => { out[k] = r; }));
+  return out;
+}
+/* 依目前貨號對照，把效期批次重新歸到正確品項（只動品項ID、品名） */
+function remapBatches_(user, dryRun) {
+  const bySku = skuIndex_(readTable_(SHEETS.priceTable).rows, {});
+  const t = readTable_(SHEETS.batches), moved = [];
+  t.rows.forEach(r => { const p = bySku[String(r['貨號'] || '').trim()]; if (p && p['品項ID'] !== r['品項ID']) moved.push({ r, p }); });
+  if (!dryRun) { moved.forEach(x => updateRow_(t, x.r._row, { 品項ID: x.p['品項ID'], 品名: x.p['品名'] })); if (moved.length) log_(user, '效期批次重新歸類', moved.length + ' 筆'); }
+  return { moved: moved.map(x => x.r['貨號'] + '：' + x.r['品名'] + ' → ' + x.p['品名']) };
+}
+
 /* 從「庫存效期盤點系統」的效期批次分頁（唯讀）帶入奶水批次：依產品貨號對到報價表的「對應蝦皮貨號」。
  * 同貨號同效期只取最後更新那筆；無效期、已帶入過的略過。不會改動來源試算表。 */
 function importBatches_(user, dryRun, map) {
@@ -440,7 +455,7 @@ function importBatches_(user, dryRun, map) {
   const v = src.getDataRange().getValues(), h = v.shift().map(x => String(x).trim()), c = k => h.indexOf(k);
   const D = x => x instanceof Date ? fmtDate_(x) : String(x || '').trim();
   const pt = readTable_(SHEETS.priceTable).rows, bySku = {};
-  pt.forEach(r => { const k = String(r['對應蝦皮貨號'] || '').trim(); if (k) bySku[k] = r; });
+  skuIndex_(pt, bySku);
   const latest = {};
   v.forEach(r => {
     const sku = String(r[c('產品貨號')] || '').trim(), exp = D(r[c('效期')]);
@@ -489,8 +504,8 @@ function addPriceRows_(user, rows, dryRun) {
 /* 報價表批次填價格欄（只限下列欄位；欄位不存在就加在最後）。list: [{ id: 品項ID, fields: { 私下報價: 110 } }] */
 function setPriceFields_(user, list, label) {
   // 可改報價表任何既有欄位（品項ID、圖片路徑除外）；下列常用欄位不存在時自動補欄
-  const AUTO = ['私下報價', '門市售價', '預計新進價', '預計新售價', '常態成本', '合清成本'], LOCK = ['品項ID', '圖片路徑', '_row'];
-  const TEXT = ['品牌', '分類', '品名', '組合', '搭贈說明', '對應蝦皮貨號', '狀態', '備註'];
+  const AUTO = ['私下報價', '門市售價', '預計新進價', '預計新售價', '常態成本', '合清成本', '其他貨號'], LOCK = ['品項ID', '圖片路徑', '_row'];
+  const TEXT = ['品牌', '分類', '品名', '組合', '搭贈說明', '對應蝦皮貨號', '其他貨號', '狀態', '備註'];
   const sh = sheet_(SHEETS.priceTable);
   const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
   const need = [...new Set(list.reduce((a, x) => a.concat(Object.keys(x.fields || {})), []))];

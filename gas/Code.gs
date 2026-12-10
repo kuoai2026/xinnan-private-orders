@@ -10,13 +10,14 @@ const SHEETS = {
   orders: '訂單', items: '訂單明細', customers: '客戶', quotes: '報價紀錄',
   products: '商品', aliases: '商品別名', payments: '收款紀錄', shipments: '出貨紀錄',
   settings: '設定', staff: '人員', reminders: '回購提醒', milk: '奶水品項',
-  priceTable: '報價表', quoteDocs: '報價單', log: '操作紀錄', lineLog: 'LINE群組紀錄'
+  priceTable: '報價表', quoteDocs: '報價單', batches: '效期批次', log: '操作紀錄', lineLog: 'LINE群組紀錄'
 };
 
 const SESSION_HOURS = 6;
 const REMIND_DAYS_BEFORE = 5;
 const TZ = 'Asia/Taipei';
-const WRITE_ACTIONS = ['createOrder', 'shipOrder', 'markPaid', 'markComplete', 'updateReminder', 'saveQuoteDoc'];
+const WRITE_ACTIONS = ['createOrder', 'shipOrder', 'markPaid', 'markComplete', 'updateReminder', 'saveQuoteDoc', 'saveBatch', 'deleteBatch'];
+const INVENTORY_SS_ID = '1qd8U4C5Hxnuq23oQsUht_7hpGE85lpz2D-nyc8v-_5g'; // 庫存效期盤點系統（唯讀）
 
 /* ---------------- 入口 ---------------- */
 
@@ -49,6 +50,8 @@ function doPost(e) {
       shipOrder: () => withLock_(() => shipOrder_(body.shipment, user)),
       markPaid: () => withLock_(() => markPaid_(body.payment, user)),
       markComplete: () => withLock_(() => markComplete_(body.orderNo, user)),
+      saveBatch: () => withLock_(() => saveBatch_(body.batch, user)),
+      deleteBatch: () => withLock_(() => deleteBatch_(body.id, user)),
       saveQuoteDoc: () => withLock_(() => saveQuoteDoc_(body.doc, user)),
       updateReminder: () => withLock_(() => updateReminder_(body.reminder, user)),
       changePassword: () => changePassword_(user, body.oldPassword, body.newPassword),
@@ -58,6 +61,9 @@ function doPost(e) {
       setStaffActive: () => adminOnly_(user, () => setStaffActive_(body.name, body.active)),
       setPlannedPrices: () => adminOnly_(user, () => withLock_(() => setPlannedPrices_(user, body.list || []))),
       setPriceFields: () => adminOnly_(user, () => withLock_(() => setPriceFields_(user, body.list || [], body.label || ''))),
+      setPriceCols: () => adminOnly_(user, () => setPriceCols_(user, body.cols || [])),
+      addPriceColumn: () => adminOnly_(user, () => withLock_(() => addPriceColumn_(user, body.name))),
+      importBatches: () => adminOnly_(user, () => withLock_(() => importBatches_(user, !!body.dryRun))),
       addPriceRows: () => adminOnly_(user, () => withLock_(() => addPriceRows_(user, body.rows || [], !!body.dryRun))),
       importPriceItems: () => adminOnly_(user, () => withLock_(() => importPriceItems_(user, body.brands || [], body.category || '', !!body.dryRun))),
       bulkComplete: () => adminOnly_(user, () => withLock_(() => bulkComplete_(user, !!body.dryRun))),
@@ -272,7 +278,7 @@ function bootstrap_(user) {
   return {
     user, settings, orders: T(SHEETS.orders), items: T(SHEETS.items), customers: T(SHEETS.customers), quotes: T(SHEETS.quotes),
     shipments: T(SHEETS.shipments), payments: T(SHEETS.payments), reminders: O(SHEETS.reminders), milk: O(SHEETS.milk),
-    priceTable: O(SHEETS.priceTable), quoteDocs: O(SHEETS.quoteDocs), aliases: O(SHEETS.aliases), remindDaysBefore: REMIND_DAYS_BEFORE, today: today_()
+    priceTable: O(SHEETS.priceTable), quoteDocs: O(SHEETS.quoteDocs), batches: O(SHEETS.batches), priceCols: priceCols_(), aliases: O(SHEETS.aliases), remindDaysBefore: REMIND_DAYS_BEFORE, today: today_()
   };
 }
 
@@ -381,6 +387,84 @@ function importPriceItems_(user, brands, category, dryRun) {
   return { added: add.length, byBrand, skipped };
 }
 
+/* ---------- 報價表欄位設定（存在指令碼屬性，所有人共用）---------- */
+function priceCols_() { try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('PRICE_COLS') || '[]'); } catch (e) { return []; } }
+function setPriceCols_(user, cols) {
+  const clean = cols.filter(c => c && c.k).map(c => ({ k: String(c.k).trim(), on: !!c.on }));
+  PropertiesService.getScriptProperties().setProperty('PRICE_COLS', JSON.stringify(clean));
+  log_(user, '報價表欄位設定', clean.filter(c => c.on).map(c => c.k).join('、'));
+  return clean;
+}
+function addPriceColumn_(user, name) {
+  name = String(name || '').trim(); if (!name) throw new Error('請輸入欄位名稱');
+  if (/[\n\r]/.test(name) || name.length > 20) throw new Error('欄位名稱太長');
+  const sh = sheet_(SHEETS.priceTable);
+  const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
+  if (headers.indexOf(name) >= 0) throw new Error('已經有「' + name + '」欄位');
+  sh.getRange(1, headers.length + 1).setValue(name); dropCache_(SHEETS.priceTable);
+  log_(user, '報價表新增欄位', name);
+  return { name };
+}
+
+/* ---------- 效期批次（奶水）---------- */
+const BATCH_H = ['批次ID', '品項ID', '品名', '貨號', '入庫日期', '效期', '數量', '備註', '來源', '更新時間', '更新人'];
+function batchSheet_() {
+  const ss = SpreadsheetApp.getActive(); let sh = ss.getSheetByName(SHEETS.batches);
+  if (!sh) { sh = ss.insertSheet(SHEETS.batches); sh.getRange(1, 1, 1, BATCH_H.length).setValues([BATCH_H]); sh.setFrozenRows(1); sh.getRange('E:F').setNumberFormat('@'); }
+  return sh;
+}
+function saveBatch_(b, user) {
+  if (!b || !b.itemId) throw new Error('缺少品項');
+  const str = v => String(v == null ? '' : v).trim(), d = v => { v = str(v); if (v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error('日期格式要像 2027-03-01'); return v; };
+  const exp = d(b.exp); if (!exp) throw new Error('請填效期');
+  batchSheet_();
+  const pt = readTable_(SHEETS.priceTable).rows.find(r => r['品項ID'] === b.itemId); if (!pt) throw new Error('找不到品項');
+  const t = readTable_(SHEETS.batches);
+  const row = { 品項ID: b.itemId, 品名: pt['品名'], 貨號: str(b.sku), 入庫日期: d(b.inDate), 效期: exp, 數量: b.qty === '' || b.qty == null ? '' : num_(b.qty), 備註: str(b.note), 更新時間: now_(), 更新人: user.name };
+  const old = b.id && t.rows.find(r => r['批次ID'] === b.id);
+  if (old) updateRow_(t, old._row, row);
+  else { row.批次ID = nextId_(t.rows, '批次ID', 'B', 5); row.來源 = '手動'; appendRow_(SHEETS.batches, row); }
+  log_(user, old ? '修改效期批次' : '新增效期批次', pt['品名'] + ' 效期 ' + exp + ' 數量 ' + row.數量);
+  return Object.assign({ 批次ID: old ? b.id : row.批次ID }, row);
+}
+function deleteBatch_(id, user) {
+  const t = readTable_(SHEETS.batches), r = t.rows.find(x => x['批次ID'] === id); if (!r) throw new Error('找不到這個批次');
+  t.sh.deleteRow(r._row); dropCache_(SHEETS.batches);
+  log_(user, '刪除效期批次', r['品名'] + ' 效期 ' + r['效期'] + ' 數量 ' + r['數量']);
+  return { id };
+}
+/* 從「庫存效期盤點系統」的效期批次分頁（唯讀）帶入奶水批次：依產品貨號對到報價表的「對應蝦皮貨號」。
+ * 同貨號同效期只取最後更新那筆；無效期、已帶入過的略過。不會改動來源試算表。 */
+function importBatches_(user, dryRun) {
+  const src = SpreadsheetApp.openById(INVENTORY_SS_ID).getSheetByName('效期批次');
+  const v = src.getDataRange().getValues(), h = v.shift().map(x => String(x).trim()), c = k => h.indexOf(k);
+  const D = x => x instanceof Date ? fmtDate_(x) : String(x || '').trim();
+  const pt = readTable_(SHEETS.priceTable).rows, bySku = {};
+  pt.forEach(r => { const k = String(r['對應蝦皮貨號'] || '').trim(); if (k) bySku[k] = r; });
+  const latest = {};
+  v.forEach(r => {
+    const sku = String(r[c('產品貨號')] || '').trim(), exp = D(r[c('效期')]);
+    if (!/^D/.test(sku) || !/^\d{4}-\d{2}-\d{2}$/.test(exp)) return;
+    const k = sku + '|' + exp, upd = D(r[c('最後更新日')]);
+    if (!latest[k] || upd >= latest[k].upd) latest[k] = { sku, exp, upd, qty: r[c('批次庫存')], name: String(r[c('商品名稱')] || '') };
+  });
+  batchSheet_(); const t = readTable_(SHEETS.batches);
+  const have = new Set(t.rows.map(r => r['貨號'] + '|' + r['效期']));
+  const add = [], unmapped = [];
+  let n = 0; t.rows.forEach(r => { const m = /^B(\d+)$/.exec(r['批次ID'] || ''); if (m) n = Math.max(n, +m[1]); });
+  Object.keys(latest).forEach(k => {
+    const x = latest[k], p = bySku[x.sku];
+    if (!p) { unmapped.push(x.sku + ' ' + x.name.slice(0, 24) + ' 效期 ' + x.exp); return; }
+    if (have.has(k)) return;
+    add.push({ 批次ID: 'B' + String(++n).padStart(5, '0'), 品項ID: p['品項ID'], 品名: p['品名'], 貨號: x.sku, 入庫日期: '', 效期: x.exp, 數量: x.qty === '' ? '' : num_(x.qty), 備註: '', 來源: '盤點系統帶入（最後盤點 ' + x.upd + '）', 更新時間: now_(), 更新人: user.name });
+  });
+  if (dryRun) return { add: add.length, sample: add.slice(0, 5), unmapped };
+  if (add.length) t.sh.getRange(t.sh.getLastRow() + 1, 1, add.length, t.headers.length).setValues(add.map(a => t.headers.map(k => (k in a ? a[k] : ''))));
+  dropCache_(SHEETS.batches);
+  log_(user, '帶入效期批次', add.length + ' 筆');
+  return { added: add.length, unmapped };
+}
+
 /* 報價表手動新增品項（例：倍速贈罐）。rows: [{ 品牌, 分類, 品名, 組合, ... }]；品名＋組合已存在就略過，品項ID 接續 Q### */
 function addPriceRows_(user, rows, dryRun) {
   const pt = readTable_(SHEETS.priceTable);
@@ -404,15 +488,18 @@ function addPriceRows_(user, rows, dryRun) {
 
 /* 報價表批次填價格欄（只限下列欄位；欄位不存在就加在最後）。list: [{ id: 品項ID, fields: { 私下報價: 110 } }] */
 function setPriceFields_(user, list, label) {
-  const ALLOW = ['私下報價', '門市售價', '預計新進價', '預計新售價', '常態成本', '合清成本', '搭贈說明'], TEXT = ['搭贈說明'];
+  // 可改報價表任何既有欄位（品項ID、圖片路徑除外）；下列常用欄位不存在時自動補欄
+  const AUTO = ['私下報價', '門市售價', '預計新進價', '預計新售價', '常態成本', '合清成本'], LOCK = ['品項ID', '圖片路徑', '_row'];
+  const TEXT = ['品牌', '分類', '品名', '組合', '搭贈說明', '對應蝦皮貨號', '狀態', '備註'];
   const sh = sheet_(SHEETS.priceTable);
   const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
   const need = [...new Set(list.reduce((a, x) => a.concat(Object.keys(x.fields || {})), []))];
-  need.forEach(h => { if (ALLOW.indexOf(h) < 0) throw new Error('不允許修改欄位：' + h); if (headers.indexOf(h) < 0) { sh.getRange(1, headers.length + 1).setValue(h); headers.push(h); } });
+  need.forEach(h => { if (LOCK.indexOf(h) >= 0) throw new Error('不允許修改欄位：' + h); if (headers.indexOf(h) < 0) { if (AUTO.indexOf(h) < 0) throw new Error('報價表沒有欄位：' + h); sh.getRange(1, headers.length + 1).setValue(h); headers.push(h); } });
+  const isNum = v => /^\s*-?[\d,]+(\.\d+)?\s*$/.test(String(v));
   const t = readTable_(SHEETS.priceTable); let done = 0;
   list.forEach(x => {
     const r = t.rows.find(r => r['品項ID'] === x.id); if (!r) return;
-    const patch = {}; Object.keys(x.fields).forEach(k => patch[k] = x.fields[k] === '' || TEXT.indexOf(k) >= 0 ? x.fields[k] : num_(x.fields[k]));
+    const patch = {}; Object.keys(x.fields).forEach(k => { const v = x.fields[k]; patch[k] = v === '' || v == null ? '' : TEXT.indexOf(k) < 0 && isNum(v) ? num_(v) : String(v).trim(); });
     updateRow_(t, r._row, patch); done++;
   });
   dropCache_(SHEETS.priceTable);

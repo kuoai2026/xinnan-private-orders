@@ -512,8 +512,8 @@ function addPriceRows_(user, rows, dryRun) {
 /* 報價表批次填價格欄（只限下列欄位；欄位不存在就加在最後）。list: [{ id: 品項ID, fields: { 私下報價: 110 } }] */
 function setPriceFields_(user, list, label) {
   // 可改報價表任何既有欄位（品項ID、圖片路徑除外）；下列常用欄位不存在時自動補欄
-  const AUTO = ['私下報價', '門市售價', '預計新進價', '預計新售價', '常態成本', '合清成本', '其他貨號'], LOCK = ['品項ID', '圖片路徑', '_row'];
-  const TEXT = ['品牌', '分類', '品名', '組合', '搭贈說明', '對應蝦皮貨號', '其他貨號', '狀態', '備註'];
+  const AUTO = ['私下報價', '門市售價', '預計新進價', '預計新售價', '常態成本', '合清成本', '其他貨號', '系列'], LOCK = ['品項ID', '圖片路徑', '_row'];
+  const TEXT = ['品牌', '分類', '品名', '組合', '搭贈說明', '對應蝦皮貨號', '其他貨號', '系列', '狀態', '備註'];
   const sh = sheet_(SHEETS.priceTable);
   const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
   const need = [...new Set(list.reduce((a, x) => a.concat(Object.keys(x.fields || {})), []))];

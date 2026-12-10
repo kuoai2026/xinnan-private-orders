@@ -1036,7 +1036,7 @@
     const expCell = p => {
       const bs = bOf(p.品項ID).filter(b => n(b.數量) !== 0 || !has(b.數量)); if (!bs.length) return `<span class="exp"><span class="dim">${isMilk(p) ? '未填' : '—'}</span></span>`;
       const d = daysLeft(bs[0].效期);
-      return `<span class="exp ${d <= 90 ? 'warn' : ''}"><b>${esc(bs[0].效期)}</b><small>${bs.length} 批${d <= 90 ? ' · 剩 ' + d + ' 天' : ''}</small></span>`;
+      return `<span class="exp ${d < 0 ? 'bad' : d <= 90 ? 'warn' : ''}"><b>${esc(bs[0].效期)}</b><small>${bs.length} 批${d < 0 ? ' · 有過期批次' : d <= 90 ? ' · 剩 ' + d + ' 天' : ''}</small></span>`;
     };
     const cell = (p, k) => {
       if (k === '最近效期') return expCell(p);

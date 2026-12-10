@@ -63,7 +63,7 @@ function doPost(e) {
       setPriceFields: () => adminOnly_(user, () => withLock_(() => setPriceFields_(user, body.list || [], body.label || ''))),
       setPriceCols: () => adminOnly_(user, () => setPriceCols_(user, body.cols || [])),
       addPriceColumn: () => adminOnly_(user, () => withLock_(() => addPriceColumn_(user, body.name))),
-      importBatches: () => adminOnly_(user, () => withLock_(() => importBatches_(user, !!body.dryRun))),
+      importBatches: () => adminOnly_(user, () => withLock_(() => importBatches_(user, !!body.dryRun, body.map || {}))),
       addPriceRows: () => adminOnly_(user, () => withLock_(() => addPriceRows_(user, body.rows || [], !!body.dryRun))),
       importPriceItems: () => adminOnly_(user, () => withLock_(() => importPriceItems_(user, body.brands || [], body.category || '', !!body.dryRun))),
       bulkComplete: () => adminOnly_(user, () => withLock_(() => bulkComplete_(user, !!body.dryRun))),
@@ -435,7 +435,7 @@ function deleteBatch_(id, user) {
 }
 /* 從「庫存效期盤點系統」的效期批次分頁（唯讀）帶入奶水批次：依產品貨號對到報價表的「對應蝦皮貨號」。
  * 同貨號同效期只取最後更新那筆；無效期、已帶入過的略過。不會改動來源試算表。 */
-function importBatches_(user, dryRun) {
+function importBatches_(user, dryRun, map) {
   const src = SpreadsheetApp.openById(INVENTORY_SS_ID).getSheetByName('效期批次');
   const v = src.getDataRange().getValues(), h = v.shift().map(x => String(x).trim()), c = k => h.indexOf(k);
   const D = x => x instanceof Date ? fmtDate_(x) : String(x || '').trim();
@@ -453,7 +453,7 @@ function importBatches_(user, dryRun) {
   const add = [], unmapped = [];
   let n = 0; t.rows.forEach(r => { const m = /^B(\d+)$/.exec(r['批次ID'] || ''); if (m) n = Math.max(n, +m[1]); });
   Object.keys(latest).forEach(k => {
-    const x = latest[k], p = bySku[x.sku];
+    const x = latest[k], p = bySku[x.sku] || (map[x.sku] && pt.find(r => r['品項ID'] === map[x.sku]));
     if (!p) { unmapped.push(x.sku + ' ' + x.name.slice(0, 24) + ' 效期 ' + x.exp); return; }
     if (have.has(k)) return;
     add.push({ 批次ID: 'B' + String(++n).padStart(5, '0'), 品項ID: p['品項ID'], 品名: p['品名'], 貨號: x.sku, 入庫日期: '', 效期: x.exp, 數量: x.qty === '' ? '' : num_(x.qty), 備註: '', 來源: '盤點系統帶入（最後盤點 ' + x.upd + '）', 更新時間: now_(), 更新人: user.name });

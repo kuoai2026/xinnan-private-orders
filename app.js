@@ -1002,7 +1002,7 @@
   }
   /* ---------- 成本報價表 ---------- */
   function viewPrices() {
-    const all = S.data.priceTable || [];
+    const all = (S.data.priceTable || []).filter(p => !/停產|停用/.test(p.狀態 || ''));
     if (!all.length) {
       $main().innerHTML = `<header class="head"><h1>成本報價表</h1></header><div class="card empty">報價表還沒建立。</div>`;
       $side().innerHTML = ''; return;

@@ -68,7 +68,7 @@
       try {
         if (action === 'listStaff') return ok(D.staff);
         if (action === 'login') { if (!p.password) throw new Error('請輸入密碼'); return ok({ token: 'demo', user: { name: p.name, role: p.name === '示範管理者' ? '管理者' : '一般' } }); }
-        if (action === 'bootstrap') return ok({ user: S.user, settings: D.settings, orders: D.orders, items: D.items, customers: D.customers, quotes: D.quotes, shipments: D.shipments, payments: D.payments, reminders: D.reminders, milk: D.milk, priceTable: D.priceTable, quoteDocs: D.quoteDocs || [], aliases: D.aliases, remindDaysBefore: 5, today: todayStr() });
+        if (action === 'bootstrap') return ok({ user: S.user, settings: D.settings, orders: D.orders, items: D.items, customers: D.customers, quotes: D.quotes, shipments: D.shipments, payments: D.payments, reminders: D.reminders, milk: D.milk, priceTable: D.priceTable, quoteDocs: D.quoteDocs || [], batches: D.batches || [], priceCols: D.priceCols || [], aliases: D.aliases, remindDaysBefore: 5, today: todayStr() });
         if (action === 'productIndex') return ok(D.products.map(x => [x.商品貨號, x.商品名稱, x.成本 != null ? x.成本 : (x.單位成本 || ''), x.品牌 || '', x.規格 || '']));
         if (action === 'searchProducts') { const k = p.keyword.toLowerCase(); return ok(D.products.filter(x => (x.商品名稱 + x.商品貨號).toLowerCase().includes(k))); }
         if (action === 'createOrder') {
@@ -86,6 +86,11 @@
           });
           return ok({ orderNo: no, customerId: c.客戶ID, total });
         }
+        if (action === 'setPriceFields') { p.list.forEach(x => { const r = D.priceTable.find(y => y.品項ID === x.id); if (r) Object.assign(r, x.fields); }); return ok({ updated: p.list.length }); }
+        if (action === 'setPriceCols') { D.priceCols = p.cols; return ok(p.cols); }
+        if (action === 'addPriceColumn') { D.priceTable.forEach(r => r[p.name] = ''); return ok({ name: p.name }); }
+        if (action === 'saveBatch') { D.batches = D.batches || []; const b = p.batch; D.batches.push({ 批次ID: 'B' + (D.batches.length + 1), 品項ID: b.itemId, 入庫日期: b.inDate, 效期: b.exp, 數量: b.qty, 備註: b.note }); return ok({}); }
+        if (action === 'deleteBatch') { D.batches = (D.batches || []).filter(x => x.批次ID !== p.id); return ok({}); }
         if (action === 'saveQuoteDoc') { D.quoteDocs = D.quoteDocs || []; const d = p.doc, row = { 訂單編號: d.orderNo, 客戶: d.customer, 內容: JSON.stringify(d), 更新時間: todayStr(), 更新人: S.user.name }; const i = D.quoteDocs.findIndex(x => x.訂單編號 === d.orderNo); if (i >= 0) D.quoteDocs[i] = row; else D.quoteDocs.push(row); return ok(d); }
         if (action === 'markComplete') { const o = D.orders.find(x => x.訂單編號 === p.orderNo); o.出貨狀態 = '已完成'; D.shipments.filter(x => x.訂單編號 === p.orderNo).forEach(x => { x.貨況 = '已完成'; x.最後更新 = todayStr(); }); return ok({}); }
         if (action === 'shipOrder') {
@@ -998,43 +1003,142 @@
   /* ---------- 成本報價表 ---------- */
   function viewPrices() {
     const all = S.data.priceTable || [];
-    if (all.some(p => p.圖片路徑)) loadImgs();
     if (!all.length) {
-      $main().innerHTML = `<header class="head"><h1>成本報價表</h1></header><div class="card empty">報價表還沒建立。<br>任務 B 把「產品成本.xlsx」整理進資料庫的「報價表」分頁後，這裡就會顯示商品圖、成本與各級售價。</div>`;
+      $main().innerHTML = `<header class="head"><h1>成本報價表</h1></header><div class="card empty">報價表還沒建立。</div>`;
       $side().innerHTML = ''; return;
     }
-    // 依品牌分頁顯示，不一次列出全部；有輸入搜尋字時才跨品牌搜尋
+    const admin = S.user.role === '管理者';
+    S.pChg = S.pChg || {};
     const ORDER = ['補體素', '倍速', '力增', '益富'], rank = b => { const i = ORDER.indexOf(b); return i < 0 ? 99 : i; };
     const brands = [...new Set(all.map(p => p.品牌).filter(Boolean))].map((b, i) => [b, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]);
     if (!brands.includes(S.brand)) S.brand = brands[0];
     const cnt = b => all.filter(p => p.品牌 === b).length;
     const q = S.q.trim();
-    const list = q ? all.filter(p => [p.品名, p.品牌, p.組合, p.對應蝦皮貨號].join(' ').includes(q)) : all.filter(p => p.品牌 === S.brand);
-    $main().innerHTML = `
-      <header class="head"><div style="display:flex;flex-direction:column;gap:4px"><h1>成本報價表</h1><span class="sub">${q ? `搜尋「${esc(q)}」· 找到 ${list.length} 個品項` : `${esc(S.brand)} · ${list.length} 個品項（共 ${brands.length} 個品牌）`}</span></div>
-        <label class="search">${svg('search', 16)}<input type="search" id="pq" placeholder="搜尋品名、蝦皮貨號" value="${esc(S.q)}" aria-label="搜尋報價表"></label></header>
+    const list = q ? all.filter(p => [p.品名, p.品牌, p.組合, p.對應蝦皮貨號, p.搭贈說明].join(' ').includes(q)) : all.filter(p => p.品牌 === S.brand);
+    // 效期批次
+    const batches = S.data.batches || [];
+    const bOf = id => batches.filter(b => b.品項ID === id).sort((a, b) => String(a.效期).localeCompare(String(b.效期)));
+    const daysLeft = d => daysBetween(todayStr(), d);
+    const isMilk = p => /奶水|奶粉/.test(p.分類 || '');
+    // 欄位：設定（所有人共用）＋報價表所有可顯示欄位
+    const SKIP = ['_row', '品項ID', '品牌', '分類', '品名', '組合', '圖片路徑', '對應蝦皮貨號', '狀態', '備註', '搭贈說明'];
+    const headers = [...new Set(all.reduce((a, p) => a.concat(Object.keys(p)), []))].filter(k => !SKIP.includes(k));
+    const DEF = ['常態成本', '合清成本', '進價（整組）', '私下報價', '門市售價', '定價', '最近效期'];
+    const saved = (S.data.priceCols || []).filter(c => c.k === '最近效期' || headers.includes(c.k));
+    const cols = saved.length ? saved.slice() : DEF.filter(k => k === '最近效期' || headers.includes(k)).map(k => ({ k, on: true }));
+    [...headers, '最近效期'].forEach(k => { if (!cols.some(c => c.k === k)) cols.push({ k, on: false }); });
+    S.pCols = S.pCols || cols;
+    const val = (p, k) => S.pChg[p.品項ID] && k in S.pChg[p.品項ID] ? S.pChg[p.品項ID][k] : p[k];
+    const has = v => v !== '' && v != null;
+    // 檢視模式：整欄都空就不顯示；編輯模式：設定開啟的都顯示
+    const shown = S.pCols.filter(c => c.on && (S.pEdit || (c.k === '最近效期' ? list.some(p => bOf(p.品項ID).length) : list.some(p => has(p[c.k])))));
+    const fmt = (k, v) => !has(v) ? '<span class="dim">—</span>' : isFinite(n(v)) && String(v).trim() !== '' && !/說明|備註/.test(k) ? (k === '毛利率' ? (n(v) * 100).toFixed(1) + '%' : money2(v)) : esc(v);
+    const expCell = p => {
+      const bs = bOf(p.品項ID).filter(b => n(b.數量) !== 0 || !has(b.數量)); if (!bs.length) return `<span class="exp"><span class="dim">${isMilk(p) ? '未填' : '—'}</span></span>`;
+      const d = daysLeft(bs[0].效期);
+      return `<span class="exp ${d <= 90 ? 'warn' : ''}"><b>${esc(bs[0].效期)}</b><small>${bs.length} 批${d <= 90 ? ' · 剩 ' + d + ' 天' : ''}</small></span>`;
+    };
+    const cell = (p, k) => {
+      if (k === '最近效期') return expCell(p);
+      if (S.pEdit) { const chg = S.pChg[p.品項ID] && k in S.pChg[p.品項ID]; return `<input class="cell${chg ? ' chg' : ''}" data-id="${esc(p.品項ID)}" data-k="${esc(k)}" value="${esc(val(p, k))}" inputmode="decimal" aria-label="${esc(p.品名)} ${esc(k)}">`; }
+      return `<span class="num${k === '私下報價' && has(p[k]) ? ' hi' : ''}">${fmt(k, p[k])}</span>`;
+    };
+    const gift = p => /贈罐/.test(p.組合 || '') || /贈罐/.test(p.品名 || '');
+    const grpOf = list.some(gift) && list.some(p => !gift(p));
+    const rowHtml = p => `<div class="prow ${S.sel === p.品項ID ? 'on' : ''}" data-p="${esc(p.品項ID)}">
+        <div class="nm"><b>${esc(p.品名)}</b>${gift(p) ? '<span class="gift">贈罐</span>' : ''}${p.狀態 === '待確認' ? ' <span class="tag t-pay" style="font-size:11px">待確認</span>' : ''}
+          <div class="meta">${esc([q ? p.品牌 : '', p.組合, p.搭贈說明].filter(Boolean).join(' · '))}</div>${upNote(p)}</div>
+        ${shown.map(c => cell(p, c.k)).join('')}</div>`;
+    const gridCols = `minmax(170px,2fr) ${shown.map(c => c.k === '最近效期' ? 'minmax(96px,1.1fr)' : 'minmax(72px,1fr)').join(' ')}`;
+    const nChg = Object.values(S.pChg).reduce((a, o) => a + Object.keys(o).length, 0);
+    $main().innerHTML = `<div class="pwrap">
+      <header class="head"><div style="display:flex;flex-direction:column;gap:4px"><h1>成本報價表</h1><span class="sub">${q ? `搜尋「${esc(q)}」· 找到 ${list.length} 個品項` : `${esc(S.brand)} · ${list.length} 個品項`}${S.pEdit ? ' · 編輯中' : ''}</span></div>
+        <div class="tool"><label class="search">${svg('search', 16)}<input type="search" id="pq" placeholder="搜尋品名、蝦皮貨號" value="${esc(S.q)}" aria-label="搜尋報價表"></label>
+        ${admin ? `<button class="btn" data-t="cols">欄位設定</button>` : ''}
+        ${admin ? (S.pEdit ? `<button class="btn" data-t="cancel">取消</button><button class="btn save" data-t="save">儲存${nChg ? `<span class="badge">${nChg} 項修改</span>` : ''}</button>` : `<button class="btn dark" data-t="edit">編輯價格</button>`) : ''}</div></header>
       <div class="pills" role="group" aria-label="品牌">${brands.map(b => `<button class="pill ${!q && S.brand === b ? 'on' : ''}" data-b="${esc(b)}" aria-pressed="${!q && S.brand === b}">${esc(b)} <span class="num" style="opacity:.6">${cnt(b)}</span></button>`).join('')}</div>
-      <div class="pgrid">${list.map(p => `<button class="pcard ${S.sel === p.品項ID ? 'on' : ''}" data-p="${esc(p.品項ID)}">
-        <div class="pimg">${pImg(p) ? `<img src="${pImg(p)}" alt="${esc(p.品名)}" loading="lazy">` : (p.圖片路徑 && !S.imgs ? '圖片載入中' : '尚無商品圖')}</div>
-        <span style="display:flex;flex-direction:column;gap:2px"><span class="sub" style="font-size:12px">${esc(p.品牌)}${p.組合 ? ' · ' + esc(p.組合) : ''}</span><b style="font-size:15px">${esc(p.品名)}${p.狀態 === '待確認' ? ' <span class="tag t-pay" style="font-size:11px">待確認</span>' : ''}</b></span>
-        ${p.常態成本 !== '' && p.常態成本 != null ? `<span class="kv" style="font-size:13px"><span>常態成本</span><b class="num">${money(p.常態成本)}</b></span><span class="kv" style="font-size:13px"><span>合清成本</span><b class="num">${money2(p.合清成本)}</b></span>` : `<span class="kv" style="font-size:13px"><span>進價</span><b class="num">${money(pCost(p))}</b></span>`}
-        ${p.私下報價 !== '' && p.私下報價 != null ? `<span class="kv" style="font-size:13px"><span>私下報價</span><b class="num">${money(p.私下報價)}</b></span>` : ''}
-        <span class="kv" style="font-size:13px"><span>${p.門市售價 !== '' && p.門市售價 != null ? '門市售價' : '定價'}</span><b class="num">${money(p.門市售價 !== '' && p.門市售價 != null ? p.門市售價 : p.定價)}</b></span>${upNote(p)}</button>`).join('')}</div>`;
-    $main().querySelector('.pills').onclick = e => { const b = e.target.closest('[data-b]'); if (b) { S.brand = b.dataset.b; S.q = ''; S.sel = null; viewPrices(); } };
-    $main().querySelector('.pgrid').onclick = e => { const b = e.target.closest('[data-p]'); if (b) { S.sel = b.dataset.p; viewPrices(); } };
+      ${S.pEdit ? `<div class="pbar"><span>編輯模式：直接改格子裡的數字，黃色是改過還沒存的</span><span>換品牌分頁不會遺失修改，改完按右上「儲存」</span></div>` : ''}
+      <div class="plist" style="--pc:${gridCols}">
+        <div class="prow h"><span>品名 · 組合 · 搭贈</span>${shown.map(c => `<span>${esc(c.k)}</span>`).join('')}</div>
+        ${list.length ? (grpOf ? `<div class="grp">整箱</div>${list.filter(p => !gift(p)).map(rowHtml).join('')}<div class="grp">贈罐（單罐）</div>${list.filter(gift).map(rowHtml).join('')}` : list.map(rowHtml).join('')) : '<div class="empty">沒有符合的品項</div>'}
+      </div>
+      ${S.pColsOpen ? colsPop() : ''}</div>`;
+    function colsPop() {
+      return `<div class="pop" role="dialog" aria-label="欄位設定"><h3>欄位設定</h3><span class="sub">勾選要顯示的欄位，拖曳 ⋮⋮ 或按 ↑↓ 換順序</span>
+        <div class="cil">${S.pCols.map((c, i) => `<div class="ci ${c.on ? '' : 'off'}" draggable="true" data-ci="${i}"><span class="grip" aria-hidden="true">⋮⋮</span><label class="nm"><input type="checkbox" data-on="${i}" ${c.on ? 'checked' : ''}> ${esc(c.k)}</label>
+          <button class="arr" data-up="${i}" aria-label="上移">↑</button><button class="arr" data-dn="${i}" aria-label="下移">↓</button></div>`).join('')}</div>
+        <div class="add"><input id="newCol" placeholder="新增自訂欄位，例：經銷價" maxlength="20"><button class="btn dark" data-t="addcol">新增</button></div>
+        <div class="btns"><button class="btn" data-t="colsx">取消</button><button class="btn dark" data-t="colsok">儲存設定</button></div>
+        <span class="sub">設定存起來後，大家看到的欄位一樣</span></div>`;
+    }
+    const m = $main().querySelector('.pwrap');
+    m.querySelector('.pills').onclick = e => { const b = e.target.closest('[data-b]'); if (b) { S.brand = b.dataset.b; S.q = ''; S.sel = null; viewPrices(); } };
+    m.querySelector('.plist').onclick = e => { if (e.target.closest('input')) return; const b = e.target.closest('[data-p]'); if (b) { S.sel = b.dataset.p; viewPrices(); } };
+    m.querySelector('.plist').oninput = e => {
+      const t = e.target; if (!t.dataset.id) return;
+      const p = all.find(x => x.品項ID === t.dataset.id), k = t.dataset.k, o = S.pChg[p.品項ID] = S.pChg[p.品項ID] || {};
+      if (String(t.value) === String(p[k] == null ? '' : p[k])) delete o[k]; else o[k] = t.value;
+      if (!Object.keys(o).length) delete S.pChg[p.品項ID];
+      t.classList.toggle('chg', k in (S.pChg[p.品項ID] || {}));
+      const n2 = Object.values(S.pChg).reduce((a, x) => a + Object.keys(x).length, 0), sb = m.querySelector('[data-t="save"]');
+      if (sb) sb.innerHTML = '儲存' + (n2 ? `<span class="badge">${n2} 項修改</span>` : '');
+    };
+    m.onclick = e => {
+      const b = e.target.closest('[data-t],[data-up],[data-dn]'); if (!b) return;
+      if (b.dataset.up != null || b.dataset.dn != null) { const i = +(b.dataset.up != null ? b.dataset.up : b.dataset.dn), j = i + (b.dataset.up != null ? -1 : 1); if (j < 0 || j >= S.pCols.length) return; const c = S.pCols.splice(i, 1)[0]; S.pCols.splice(j, 0, c); viewPrices(); return; }
+      const t = b.dataset.t;
+      if (t === 'edit') { S.pEdit = true; S.pChg = {}; viewPrices(); }
+      if (t === 'cancel') { if (Object.keys(S.pChg).length && !confirm('還有修改沒儲存，確定放棄？')) return; S.pEdit = false; S.pChg = {}; viewPrices(); }
+      if (t === 'save') {
+        const lst = Object.keys(S.pChg).map(id => ({ id, fields: S.pChg[id] }));
+        if (!lst.length) { S.pEdit = false; viewPrices(); return; }
+        run(b, async () => { const r = await write('setPriceFields', { list: lst, label: '網頁編輯' }); S.pChg = {}; S.pEdit = false; toast(`已儲存 ${r.updated} 個品項`); viewPrices(); });
+      }
+      if (t === 'cols') { S.pColsOpen = !S.pColsOpen; viewPrices(); }
+      if (t === 'colsx') { S.pColsOpen = false; S.pCols = null; viewPrices(); }
+      if (t === 'colsok') run(b, async () => { const r = await api('setPriceCols', { cols: S.pCols }); S.data.priceCols = r; S.pCols = null; S.pColsOpen = false; toast('欄位設定已儲存'); viewPrices(); });
+      if (t === 'addcol') { const name = document.getElementById('newCol').value.trim(); if (!name) return; run(b, async () => { await api('addPriceColumn', { name }); await load(); S.pCols.push({ k: name, on: true }); toast('已新增欄位「' + name + '」，記得按「儲存設定」'); viewPrices(); }); }
+    };
+    const pop = m.querySelector('.pop');
+    if (pop) {
+      pop.onchange = e => { const i = e.target.dataset.on; if (i != null) { S.pCols[+i].on = e.target.checked; viewPrices(); } };
+      let from = null;
+      pop.ondragstart = e => { const c = e.target.closest('[data-ci]'); if (c) { from = +c.dataset.ci; e.dataTransfer.effectAllowed = 'move'; } };
+      pop.ondragover = e => { if (from != null && e.target.closest('[data-ci]')) e.preventDefault(); };
+      pop.ondrop = e => { const c = e.target.closest('[data-ci]'); if (from == null || !c) return; e.preventDefault(); const to = +c.dataset.ci, x = S.pCols.splice(from, 1)[0]; S.pCols.splice(to, 0, x); from = null; viewPrices(); };
+    }
     const qi = document.getElementById('pq'); qi.oninput = () => { if (IME) return; S.q = qi.value; const p = qi.selectionStart; viewPrices(); const x = document.getElementById('pq'); x.focus(); x.setSelectionRange(p, p); };
     const p = S.sel && all.find(x => x.品項ID === S.sel);
     if (!p) { $side().innerHTML = ''; return; }
-    const f = k => `<div class="kv"><span>${k}</span><b class="num">${p[k] === '' || p[k] == null ? '—' : k === '合清成本' ? money2(p[k]) : (k === '毛利率' && isFinite(n(p[k])) ? (n(p[k]) * 100).toFixed(1) + '%' : isFinite(n(p[k])) && /價|成本|運費|毛利$/.test(k) ? money(p[k]) : esc(p[k]))}</b></div>`;
+    const f = k => `<div class="kv"><span>${esc(k)}</span><b class="num">${p[k] === '' || p[k] == null ? '—' : k === '合清成本' ? money2(p[k]) : k === '毛利率' && isFinite(n(p[k])) ? (n(p[k]) * 100).toFixed(1) + '%' : isFinite(n(p[k])) && /價|成本|運費|毛利$/.test(k) ? money(p[k]) : esc(p[k])}</b></div>`;
+    const KNOWN = ['進價（整組）', '單位成本', '常態成本', '合清成本', '私下報價', '門市售價', '定價', '導外價(tina/kuo)', '導外價(星郡)', '兩箱含運價', '毛利率', '運費', '毛利', '一箱罐數', '預計新進價', '預計新售價'];
+    const extra = headers.filter(k => !KNOWN.includes(k) && has(p[k]));
+    const bs = bOf(p.品項ID), tot = bs.reduce((a, b) => a + n(b.數量), 0);
     $side().innerHTML = `
-      <div style="display:flex;gap:16px;align-items:center"><div class="pimg" style="width:96px;flex:none">${pImg(p) ? `<img src="${pImg(p)}" alt="">` : ''}</div>
-        <div style="display:flex;flex-direction:column;gap:4px"><span class="sub">${esc(p.品牌)} · ${esc(p.分類 || '')}</span><span style="font-size:20px;font-weight:700">${esc(p.品名)}</span><span class="sub num">${esc(p.組合 || '')}${p.一箱罐數 ? ' · 一箱 ' + esc(p.一箱罐數) + ' 罐' : ''}</span></div></div>
+      <div style="display:flex;flex-direction:column;gap:4px"><span class="sub">${esc(p.品牌)} · ${esc(p.分類 || '')}</span><span style="font-size:20px;font-weight:700">${esc(p.品名)}</span><span class="sub num">${esc(p.組合 || '')}${p.一箱罐數 ? ' · 一箱 ' + esc(p.一箱罐數) + ' 罐' : ''}</span></div>
       ${upNote(p, true)}
-      <div style="display:flex;flex-direction:column;gap:10px"><span class="sec-title">成本（內部，報價單不顯示）</span>${f('進價（整組）')}${f('單位成本')}${p.常態成本 !== '' && p.常態成本 != null ? f('常態成本') + f('合清成本') + '<div class="sub">常態成本＝整箱進價；合清成本＝扣掉促銷贈罐與合約後贈 10% 的實際成本</div>' : ''}</div>
-      <div class="box"><span class="sec-title">售價</span>${f('私下報價')}${f('門市售價')}${f('定價')}${f('導外價(tina/kuo)')}${f('導外價(星郡)')}${f('兩箱含運價')}${f('毛利率')}</div>
+      <div style="display:flex;flex-direction:column;gap:10px"><span class="sec-title">成本（內部，報價單不顯示）</span>${has(p.常態成本) ? f('常態成本') + f('合清成本') + '<div class="sub">常態成本＝整箱進價；合清成本＝扣掉促銷贈罐與合約後贈 10% 的實際成本</div>' : ''}${f('進價（整組）')}${has(p.單位成本) ? f('單位成本') : ''}</div>
+      <div class="box"><span class="sec-title">售價</span>${f('私下報價')}${f('門市售價')}${f('定價')}${['導外價(tina/kuo)', '導外價(星郡)', '兩箱含運價', '毛利率'].filter(k => has(p[k])).map(f).join('')}${extra.map(f).join('')}</div>
+      ${isMilk(p) || bs.length ? `<div class="box" style="gap:8px"><div style="display:flex;justify-content:space-between;align-items:center"><span class="sec-title">效期批次</span><span class="sub">${bs.length ? `${bs.length} 批 · 共 ${money(tot)} 罐` : '尚未填寫'}</span></div>
+        <table class="bt"><thead><tr><th>入庫日期</th><th>效期</th><th>數量</th><th></th><th></th></tr></thead><tbody>
+        ${bs.map(b => { const d = daysLeft(b.效期); return `<tr><td>${esc(b.入庫日期) || '<span class="dim">未填</span>'}</td><td>${esc(b.效期)}</td><td class="num">${has(b.數量) ? money(b.數量) : '—'}</td>
+          <td><span class="tagd ${d < 0 ? 'd-bad' : d <= 90 ? 'd-warn' : 'd-ok'}">${d < 0 ? '已過期' : '剩 ' + d + ' 天'}</span></td><td><button class="del" data-delb="${esc(b.批次ID)}" aria-label="刪除這批">×</button></td></tr>${b.貨號 || b.備註 ? `<tr class="bn"><td colspan="5">${esc([b.貨號, b.備註].filter(Boolean).join(' · '))}</td></tr>` : ''}`; }).join('')}
+        </tbody></table>
+        <div class="bform"><label><span>入庫日期</span><input type="date" id="bIn" value="${todayStr()}"></label><label><span>效期</span><input type="date" id="bExp"></label>
+          <label><span>數量（罐）</span><input id="bQty" inputmode="numeric"></label><label><span>備註（口味、貨號）</span><input id="bNote"></label>
+          <button class="btn dark" data-addb="1">加入這一批</button></div>
+        <span class="sub" style="font-size:11px">剩 90 天內標橘色</span></div>` : ''}
       <div style="display:flex;flex-direction:column;gap:8px">${f('對應蝦皮貨號')}${f('搭贈說明')}${p.備註 ? `<div class="sub">${esc(p.備註)}</div>` : ''}</div>
       <div class="btns"><button class="btn dark" data-act="use">用此價格建單</button></div>`;
     $side().onclick = e => {
+      const db = e.target.closest('[data-delb]');
+      if (db) { const b = bs.find(x => x.批次ID === db.dataset.delb); if (b && confirm(`刪除這一批？\n效期 ${b.效期}，數量 ${b.數量 || '—'}`)) run(db, async () => { await write('deleteBatch', { id: b.批次ID }); toast('已刪除'); viewPrices(); }); return; }
+      const ab = e.target.closest('[data-addb]');
+      if (ab) {
+        const exp = document.getElementById('bExp').value; if (!exp) { toast('請填效期'); return; }
+        run(ab, async () => { await write('saveBatch', { batch: { itemId: p.品項ID, inDate: document.getElementById('bIn').value, exp, qty: document.getElementById('bQty').value, note: document.getElementById('bNote').value } }); toast('已加入批次'); viewPrices(); });
+        return;
+      }
       if (!e.target.closest('[data-act="use"]')) return;
       S.draft = S.draft || newDraft();
       const it = blankItem(); Object.assign(it, { name: pName(p), sku: p.對應蝦皮貨號 || '', price: n(pPrice(p)), unitCost: n(pCost(p)), priceSource: '報價表標準價', costSource: '成本：報價表' });

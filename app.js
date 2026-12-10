@@ -16,7 +16,12 @@
   const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const n = v => { const x = Number(String(v == null ? '' : v).replace(/[,$\s]/g, '')); return isFinite(x) ? x : 0; };
   const money = v => (v === '' || v == null) ? '—' : Math.round(n(v)).toLocaleString('en-US');
+  const money2 = v => (v === '' || v == null) ? '—' : n(v).toLocaleString('en-US', { maximumFractionDigits: 2 });
   const pct = v => (v === '' || v == null || !isFinite(v)) ? '—' : (v * 100).toFixed(1) + '%';
+  // 注音／中文輸入組字中不要重畫畫面，組字結束後再補一次 input
+  let IME = false;
+  document.addEventListener('compositionstart', () => { IME = true; }, true);
+  document.addEventListener('compositionend', e => { IME = false; setTimeout(() => { if (e.target && e.target.isConnected) e.target.dispatchEvent(new Event('input', { bubbles: true })); }, 0); }, true);
   const todayStr = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
   const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 864e5);
   const icon = {
@@ -239,7 +244,7 @@
       }).join('') : '<div class="empty">沒有符合的訂單</div>'}</div>`;
     $main().querySelector('.pills').onclick = e => { const b = e.target.closest('[data-f]'); if (b) { S.filter = b.dataset.f; viewOrders(); } };
     $main().querySelector('.list').onclick = e => { const b = e.target.closest('[data-o]'); if (b) { S.sel = b.dataset.o; viewOrders(); } };
-    const qi = document.getElementById('q'); qi.oninput = () => { S.q = qi.value; const p = qi.selectionStart; viewOrders(); const n2 = document.getElementById('q'); n2.focus(); n2.setSelectionRange(p, p); };
+    const qi = document.getElementById('q'); qi.oninput = () => { if (IME) return; S.q = qi.value; const p = qi.selectionStart; viewOrders(); const n2 = document.getElementById('q'); n2.focus(); n2.setSelectionRange(p, p); };
     sideOrder(S.sel ? S.data.orders.find(o => o.訂單編號 === S.sel) : null);
   }
 
@@ -413,7 +418,7 @@
           if (!d.customer.id) { const has = d.customer.name || d.customer.phone; if (tag && !has) tag.remove(); else if (!tag && has) el.closest('.card').querySelector('.sec-title').insertAdjacentHTML('afterend', '<span class="tag t-wait">新客</span>'); }
           sideCreate(); custSuggest(el); return;
         }
-        if (el.type === 'checkbox' || el.tagName === 'SELECT' || e.type === 'input') rerender();
+        if (el.type === 'checkbox' || el.tagName === 'SELECT' || e.type === 'input') { if (IME && e.type === 'input') return; rerender(); }
       } else if (el.dataset.f) {
         const it = d.items[+el.dataset.i], f = el.dataset.f;
         it[f] = el.type === 'checkbox' ? el.checked : el.value;
@@ -430,7 +435,7 @@
     };
     const main = $main(), side = $side();
     main.oninput = onField; main.onchange = e => { if (e.target.tagName === 'SELECT' || e.target.type === 'checkbox' || e.target.type === 'date') onField(e); };
-    side.oninput = e => { const el = e.target; if (!el.dataset.k || el.type === 'checkbox' || el.tagName === 'SELECT') return; setPath(d, el.dataset.k, el.value); const sel = `[data-k="${el.dataset.k}"]`, pos = el.selectionStart; sideCreate(); const x = $side().querySelector(sel); if (x) { x.focus(); try { x.setSelectionRange(pos, pos); } catch (e2) { } } };
+    side.oninput = e => { if (IME) return; const el = e.target; if (!el.dataset.k || el.type === 'checkbox' || el.tagName === 'SELECT') return; setPath(d, el.dataset.k, el.value); const sel = `[data-k="${el.dataset.k}"]`, pos = el.selectionStart; sideCreate(); const x = $side().querySelector(sel); if (x) { x.focus(); try { x.setSelectionRange(pos, pos); } catch (e2) { } } };
     side.onchange = e => { const el = e.target; if (el.dataset.k && (el.type === 'checkbox' || el.tagName === 'SELECT')) { setPath(d, el.dataset.k, el.type === 'checkbox' ? el.checked : el.value); sideCreate(); } };
     main.onclick = e => {
       const b = e.target.closest('button'); if (!b) return;
@@ -875,7 +880,7 @@
       <div class="list">${shown.length ? shown.map(c => { const x = g(c);
         return `<button class="row ${S.sel === c.客戶ID ? 'on' : ''}" data-c="${esc(c.客戶ID)}" style="grid-template-columns:1.3fr 1fr .8fr .9fr"><span class="who"><b>${esc(c.姓名)}${c.LINE名稱 && c.LINE名稱 !== c.姓名 ? ` <span class="sub" style="font-weight:400">LINE：${esc(c.LINE名稱)}</span>` : ''}</b><span class="meta num">${esc(c.電話 || '')} · ${esc(c.客戶ID)}${c.類型 ? ' · ' + esc(c.類型) : ''}</span></span>
           <span class="sub">${x.last ? '最近 <span class="num">' + esc(x.last) + '</span>' : '尚無訂單'}</span><span class="num">${x.cnt} 次</span><span class="amt num" style="text-align:right">${money(x.total)}</span></button>`; }).join('') + (list.length > shown.length ? `<div class="empty">只顯示前 300 位，請用搜尋縮小範圍</div>` : '') : '<div class="empty">找不到符合的客戶</div>'}</div>`;
-    const qi = document.getElementById('cq'); qi.oninput = () => { S.custQ = qi.value; const p = qi.selectionStart; viewCustomers(); const n2 = document.getElementById('cq'); n2.focus(); try { n2.setSelectionRange(p, p); } catch (e) { } };
+    const qi = document.getElementById('cq'); qi.oninput = () => { if (IME) return; S.custQ = qi.value; const p = qi.selectionStart; viewCustomers(); const n2 = document.getElementById('cq'); n2.focus(); try { n2.setSelectionRange(p, p); } catch (e) { } };
     document.getElementById('ctype').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { S.custType = b.dataset.t; viewCustomers(); } };
     document.getElementById('csort').onclick = e => { const b = e.target.closest('[data-s]'); if (b) { S.custSort = b.dataset.s; viewCustomers(); } };
     $main().querySelector('.list').onclick = e => { const b = e.target.closest('[data-c]'); if (b) { S.sel = b.dataset.c; viewCustomers(); } };
@@ -1012,20 +1017,20 @@
       <div class="pgrid">${list.map(p => `<button class="pcard ${S.sel === p.品項ID ? 'on' : ''}" data-p="${esc(p.品項ID)}">
         <div class="pimg">${pImg(p) ? `<img src="${pImg(p)}" alt="${esc(p.品名)}" loading="lazy">` : (p.圖片路徑 && !S.imgs ? '圖片載入中' : '尚無商品圖')}</div>
         <span style="display:flex;flex-direction:column;gap:2px"><span class="sub" style="font-size:12px">${esc(p.品牌)}${p.組合 ? ' · ' + esc(p.組合) : ''}</span><b style="font-size:15px">${esc(p.品名)}${p.狀態 === '待確認' ? ' <span class="tag t-pay" style="font-size:11px">待確認</span>' : ''}</b></span>
-        <span class="kv" style="font-size:13px"><span>進價</span><b class="num">${money(pCost(p))}</b></span>
+        ${p.常態成本 !== '' && p.常態成本 != null ? `<span class="kv" style="font-size:13px"><span>常態成本</span><b class="num">${money(p.常態成本)}</b></span><span class="kv" style="font-size:13px"><span>合清成本</span><b class="num">${money2(p.合清成本)}</b></span>` : `<span class="kv" style="font-size:13px"><span>進價</span><b class="num">${money(pCost(p))}</b></span>`}
         ${p.私下報價 !== '' && p.私下報價 != null ? `<span class="kv" style="font-size:13px"><span>私下報價</span><b class="num">${money(p.私下報價)}</b></span>` : ''}
         <span class="kv" style="font-size:13px"><span>${p.門市售價 !== '' && p.門市售價 != null ? '門市售價' : '定價'}</span><b class="num">${money(p.門市售價 !== '' && p.門市售價 != null ? p.門市售價 : p.定價)}</b></span>${upNote(p)}</button>`).join('')}</div>`;
     $main().querySelector('.pills').onclick = e => { const b = e.target.closest('[data-b]'); if (b) { S.brand = b.dataset.b; S.q = ''; S.sel = null; viewPrices(); } };
     $main().querySelector('.pgrid').onclick = e => { const b = e.target.closest('[data-p]'); if (b) { S.sel = b.dataset.p; viewPrices(); } };
-    const qi = document.getElementById('pq'); qi.oninput = () => { S.q = qi.value; const p = qi.selectionStart; viewPrices(); const x = document.getElementById('pq'); x.focus(); x.setSelectionRange(p, p); };
+    const qi = document.getElementById('pq'); qi.oninput = () => { if (IME) return; S.q = qi.value; const p = qi.selectionStart; viewPrices(); const x = document.getElementById('pq'); x.focus(); x.setSelectionRange(p, p); };
     const p = S.sel && all.find(x => x.品項ID === S.sel);
     if (!p) { $side().innerHTML = ''; return; }
-    const f = k => `<div class="kv"><span>${k}</span><b class="num">${p[k] === '' || p[k] == null ? '—' : (k === '毛利率' && isFinite(n(p[k])) ? (n(p[k]) * 100).toFixed(1) + '%' : isFinite(n(p[k])) && /價|成本|運費|毛利$/.test(k) ? money(p[k]) : esc(p[k]))}</b></div>`;
+    const f = k => `<div class="kv"><span>${k}</span><b class="num">${p[k] === '' || p[k] == null ? '—' : k === '合清成本' ? money2(p[k]) : (k === '毛利率' && isFinite(n(p[k])) ? (n(p[k]) * 100).toFixed(1) + '%' : isFinite(n(p[k])) && /價|成本|運費|毛利$/.test(k) ? money(p[k]) : esc(p[k]))}</b></div>`;
     $side().innerHTML = `
       <div style="display:flex;gap:16px;align-items:center"><div class="pimg" style="width:96px;flex:none">${pImg(p) ? `<img src="${pImg(p)}" alt="">` : ''}</div>
         <div style="display:flex;flex-direction:column;gap:4px"><span class="sub">${esc(p.品牌)} · ${esc(p.分類 || '')}</span><span style="font-size:20px;font-weight:700">${esc(p.品名)}</span><span class="sub num">${esc(p.組合 || '')}${p.一箱罐數 ? ' · 一箱 ' + esc(p.一箱罐數) + ' 罐' : ''}</span></div></div>
       ${upNote(p, true)}
-      <div style="display:flex;flex-direction:column;gap:10px"><span class="sec-title">成本（內部，報價單不顯示）</span>${f('進價（整組）')}${f('單位成本')}</div>
+      <div style="display:flex;flex-direction:column;gap:10px"><span class="sec-title">成本（內部，報價單不顯示）</span>${f('進價（整組）')}${f('單位成本')}${p.常態成本 !== '' && p.常態成本 != null ? f('常態成本') + f('合清成本') + '<div class="sub">常態成本＝整箱進價；合清成本＝扣掉促銷贈罐與合約後贈 10% 的實際成本</div>' : ''}</div>
       <div class="box"><span class="sec-title">售價</span>${f('私下報價')}${f('門市售價')}${f('定價')}${f('導外價(tina/kuo)')}${f('導外價(星郡)')}${f('兩箱含運價')}${f('毛利率')}</div>
       <div style="display:flex;flex-direction:column;gap:8px">${f('對應蝦皮貨號')}${f('搭贈說明')}${p.備註 ? `<div class="sub">${esc(p.備註)}</div>` : ''}</div>
       <div class="btns"><button class="btn dark" data-act="use">用此價格建單</button></div>`;

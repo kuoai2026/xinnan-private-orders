@@ -1014,14 +1014,20 @@
     if (!brands.includes(S.brand)) S.brand = brands[0];
     const cnt = b => all.filter(p => p.品牌 === b).length;
     const q = S.q.trim();
-    const list = q ? all.filter(p => [p.品名, p.品牌, p.組合, p.對應蝦皮貨號, p.其他貨號, p.搭贈說明].join(' ').includes(q)) : all.filter(p => p.品牌 === S.brand);
+    const list0 = q ? all.filter(p => [p.品名, p.品牌, p.組合, p.對應蝦皮貨號, p.其他貨號, p.系列, p.搭贈說明].join(' ').includes(q)) : all.filter(p => p.品牌 === S.brand);
+    // 依系列排序：系列照設定順序（沒設定的照第一次出現），同系列內 整箱 → 贈罐 → 單罐，再依品名
+    const SER = { 補體素: ['均衡', '優蛋白', '鉻100', '慎選', '勝力', '勝佳', '倍力（腫瘤）', '粉裝'], 倍速: ['倍速（腫瘤）', '倍速力（腎臟）', '倍速益（均衡）', '倍速益 高鈣（台版紙箱）', '倍速定（糖尿病）'], 力增: ['多元', '均衡', '鉻100', '洗腎／未洗腎', '雙效蛋白', '糖尿病'], 益富: ['元氣強／易能充', '益力壯', '益力勝'] };
+    const firstSeen = {}; list0.forEach((p, i) => { const k = p.品牌 + '|' + (p.系列 || ''); if (!(k in firstSeen)) firstSeen[k] = i; });
+    const sRank = p => { const o = SER[p.品牌] || [], i = o.indexOf(p.系列 || ''); return i >= 0 ? i : 100 + firstSeen[p.品牌 + '|' + (p.系列 || '')]; };
+    const kind = p => /贈罐/.test(p.組合 || '') ? 1 : /單罐|單包/.test(p.組合 || '') || /單罐|單包|1罐/.test(p.品名 || '') ? 2 : 0;
+    const list = list0.map((p, i) => [p, i]).sort((a, b) => (q ? rank(a[0].品牌) - rank(b[0].品牌) || String(a[0].品牌).localeCompare(String(b[0].品牌)) : 0) || sRank(a[0]) - sRank(b[0]) || kind(a[0]) - kind(b[0]) || String(a[0].品名).localeCompare(String(b[0].品名), 'zh-Hant') || a[1] - b[1]).map(x => x[0]);
     // 效期批次
     const batches = S.data.batches || [];
     const bOf = id => batches.filter(b => b.品項ID === id).sort((a, b) => String(a.效期).localeCompare(String(b.效期)));
     const daysLeft = d => daysBetween(todayStr(), d);
     const isMilk = p => /奶水|奶粉/.test(p.分類 || '');
     // 欄位：設定（所有人共用）＋報價表所有可顯示欄位
-    const SKIP = ['_row', '品項ID', '品牌', '分類', '品名', '組合', '圖片路徑', '對應蝦皮貨號', '其他貨號', '狀態', '備註', '搭贈說明'];
+    const SKIP = ['_row', '品項ID', '品牌', '分類', '系列', '品名', '組合', '圖片路徑', '對應蝦皮貨號', '其他貨號', '狀態', '備註', '搭贈說明'];
     const headers = [...new Set(all.reduce((a, p) => a.concat(Object.keys(p)), []))].filter(k => !SKIP.includes(k));
     const DEF = ['常態成本', '合清成本', '進價（整組）', '私下報價', '門市售價', '定價', '最近效期'];
     const saved = (S.data.priceCols || []).filter(c => c.k === '最近效期' || headers.includes(c.k));
@@ -1044,7 +1050,7 @@
       return `<span class="num${k === '私下報價' && has(p[k]) ? ' hi' : ''}">${fmt(k, p[k])}</span>`;
     };
     const gift = p => /贈罐/.test(p.組合 || '') || /贈罐/.test(p.品名 || '');
-    const grpOf = list.some(gift) && list.some(p => !gift(p));
+    const bySeries = list.some(p => p.系列);
     const rowHtml = p => `<div class="prow ${S.sel === p.品項ID ? 'on' : ''}" data-p="${esc(p.品項ID)}">
         <div class="nm"><b>${esc(p.品名)}</b>${gift(p) ? '<span class="gift">贈罐</span>' : ''}${p.狀態 === '待確認' ? ' <span class="tag t-pay" style="font-size:11px">待確認</span>' : ''}
           <div class="meta">${esc([q ? p.品牌 : '', p.組合, p.搭贈說明].filter(Boolean).join(' · '))}</div>${upNote(p)}</div>
@@ -1060,7 +1066,7 @@
       ${S.pEdit ? `<div class="pbar"><span>編輯模式：直接改格子裡的數字，黃色是改過還沒存的</span><span>換品牌分頁不會遺失修改，改完按右上「儲存」</span></div>` : ''}
       <div class="plist" style="--pc:${gridCols}">
         <div class="prow h"><span>品名 · 組合 · 搭贈</span>${shown.map(c => `<span>${esc(c.k)}</span>`).join('')}</div>
-        ${list.length ? (grpOf ? `<div class="grp">整箱</div>${list.filter(p => !gift(p)).map(rowHtml).join('')}<div class="grp">贈罐（單罐）</div>${list.filter(gift).map(rowHtml).join('')}` : list.map(rowHtml).join('')) : '<div class="empty">沒有符合的品項</div>'}
+        ${list.length ? list.map((p, i) => { const g = (q ? p.品牌 + ' · ' : '') + (p.系列 || ''), pg = i ? (q ? list[i - 1].品牌 + ' · ' : '') + (list[i - 1].系列 || '') : null; return (bySeries && g !== pg && g ? `<div class="grp">${esc(g)}</div>` : '') + rowHtml(p); }).join('') : '<div class="empty">沒有符合的品項</div>'}
       </div>
       ${S.pColsOpen ? colsPop() : ''}</div>`;
     function colsPop() {

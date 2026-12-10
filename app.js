@@ -1014,14 +1014,14 @@
     if (!brands.includes(S.brand)) S.brand = brands[0];
     const cnt = b => all.filter(p => p.品牌 === b).length;
     const q = S.q.trim();
-    const list = q ? all.filter(p => [p.品名, p.品牌, p.組合, p.對應蝦皮貨號, p.搭贈說明].join(' ').includes(q)) : all.filter(p => p.品牌 === S.brand);
+    const list = q ? all.filter(p => [p.品名, p.品牌, p.組合, p.對應蝦皮貨號, p.其他貨號, p.搭贈說明].join(' ').includes(q)) : all.filter(p => p.品牌 === S.brand);
     // 效期批次
     const batches = S.data.batches || [];
     const bOf = id => batches.filter(b => b.品項ID === id).sort((a, b) => String(a.效期).localeCompare(String(b.效期)));
     const daysLeft = d => daysBetween(todayStr(), d);
     const isMilk = p => /奶水|奶粉/.test(p.分類 || '');
     // 欄位：設定（所有人共用）＋報價表所有可顯示欄位
-    const SKIP = ['_row', '品項ID', '品牌', '分類', '品名', '組合', '圖片路徑', '對應蝦皮貨號', '狀態', '備註', '搭贈說明'];
+    const SKIP = ['_row', '品項ID', '品牌', '分類', '品名', '組合', '圖片路徑', '對應蝦皮貨號', '其他貨號', '狀態', '備註', '搭贈說明'];
     const headers = [...new Set(all.reduce((a, p) => a.concat(Object.keys(p)), []))].filter(k => !SKIP.includes(k));
     const DEF = ['常態成本', '合清成本', '進價（整組）', '私下報價', '門市售價', '定價', '最近效期'];
     const saved = (S.data.priceCols || []).filter(c => c.k === '最近效期' || headers.includes(c.k));
@@ -1128,7 +1128,7 @@
           <label><span>數量（罐）</span><input id="bQty" inputmode="numeric"></label><label><span>備註（口味、貨號）</span><input id="bNote"></label>
           <button class="btn dark" data-addb="1">加入這一批</button></div>
         <span class="sub" style="font-size:11px">剩 90 天內標橘色</span></div>` : ''}
-      <div style="display:flex;flex-direction:column;gap:8px">${f('對應蝦皮貨號')}${f('搭贈說明')}${p.備註 ? `<div class="sub">${esc(p.備註)}</div>` : ''}</div>
+      <div style="display:flex;flex-direction:column;gap:8px">${f('對應蝦皮貨號')}${has(p.其他貨號) ? f('其他貨號') : ''}${f('搭贈說明')}${p.備註 ? `<div class="sub">${esc(p.備註)}</div>` : ''}</div>
       <div class="btns"><button class="btn dark" data-act="use">用此價格建單</button></div>`;
     $side().onclick = e => {
       const db = e.target.closest('[data-delb]');

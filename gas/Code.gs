@@ -17,6 +17,7 @@ const SESSION_HOURS = 6;
 const REMIND_DAYS_BEFORE = 5;
 const TZ = 'Asia/Taipei';
 const WRITE_ACTIONS = ['createOrder', 'shipOrder', 'markPaid', 'markComplete', 'updateReminder', 'saveQuoteDoc', 'saveBatch', 'deleteBatch'];
+const PROFIT_SS_ID = '1qQ7Z5tbdE980BKkkNjm98pEXC9yrj8fOp188l4p5qNo'; // 蝦皮獲利計算表（唯讀）
 const INVENTORY_SS_ID = '1qd8U4C5Hxnuq23oQsUht_7hpGE85lpz2D-nyc8v-_5g'; // 庫存效期盤點系統（唯讀）
 
 /* ---------------- 入口 ---------------- */
@@ -64,6 +65,7 @@ function doPost(e) {
       setPriceCols: () => adminOnly_(user, () => setPriceCols_(user, body.cols || [])),
       addPriceColumn: () => adminOnly_(user, () => withLock_(() => addPriceColumn_(user, body.name))),
       remapBatches: () => adminOnly_(user, () => withLock_(() => remapBatches_(user, !!body.dryRun))),
+      profitMilk: () => adminOnly_(user, () => profitMilk_()),
       importBatches: () => adminOnly_(user, () => withLock_(() => importBatches_(user, !!body.dryRun, body.map || {}))),
       addPriceRows: () => adminOnly_(user, () => withLock_(() => addPriceRows_(user, body.rows || [], !!body.dryRun))),
       importPriceItems: () => adminOnly_(user, () => withLock_(() => importPriceItems_(user, body.brands || [], body.category || '', !!body.dryRun))),
@@ -434,6 +436,12 @@ function deleteBatch_(id, user) {
   log_(user, '刪除效期批次', r['品名'] + ' 效期 ' + r['效期'] + ' 數量 ' + r['數量']);
   return { id };
 }
+/* 讀蝦皮獲利計算表「D營養補充」分頁（唯讀），給奶水品名／貨號核對用 */
+function profitMilk_() {
+  const sh = SpreadsheetApp.openById(PROFIT_SS_ID).getSheetByName('📦 D營養補充');
+  return sh.getDataRange().getDisplayValues().filter(r => r.some(x => x !== ''));
+}
+
 /* 貨號 → 報價表品項（主要貨號＋「其他貨號」，以頓號／逗號／空白分隔） */
 function skuIndex_(pt, out) {
   pt.forEach(r => String(r['其他貨號'] || '').split(/[、,，\s]+/).concat([String(r['對應蝦皮貨號'] || '')]).map(x => x.trim()).filter(Boolean).forEach(k => { out[k] = r; }));

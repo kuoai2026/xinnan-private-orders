@@ -86,6 +86,8 @@
           });
           return ok({ orderNo: no, customerId: c.客戶ID, total });
         }
+        if (action === 'updateOrder') { const o = D.orders.find(x => x.訂單編號 === p.orderNo); const q = p.order; let goods = 0; q.items.forEach(i => { goods += n(i.qty) * n(i.price); }); Object.assign(o, { 客戶: q.customer.name, 客戶電話: q.customer.phone, 收件人: q.recipient.name, '收件地址/門市': q.recipient.address, 商品金額: goods, 折扣: q.discount, 運費: q.shipping, 訂單總額: goods - n(q.discount) + n(q.shipping), 備註: q.note }); D.items = D.items.filter(i => i.訂單編號 !== p.orderNo).concat(q.items.map((i, k) => ({ 明細ID: p.orderNo + '-' + (k + 1), 訂單編號: p.orderNo, 商品貨號: i.sku, 商品名稱: i.name, 數量: i.qty, 單價: i.price, 小計: n(i.qty) * n(i.price), 成本: n(i.qty) * n(i.unitCost), 贈品: i.gift ? '是' : '' }))); return ok({ orderNo: p.orderNo }); }
+        if (action === 'voidOrder') { const o = D.orders.find(x => x.訂單編號 === p.orderNo); o.作廢 = todayStr() + ' ' + S.user.name; return ok({ orderNo: p.orderNo }); }
         if (action === 'setPriceFields') { p.list.forEach(x => { const r = D.priceTable.find(y => y.品項ID === x.id); if (r) Object.assign(r, x.fields); }); return ok({ updated: p.list.length }); }
         if (action === 'setPriceCols') { D.priceCols = p.cols; return ok(p.cols); }
         if (action === 'addPriceColumn') { D.priceTable.forEach(r => r[p.name] = ''); return ok({ name: p.name }); }
@@ -154,6 +156,8 @@
   function logoutLocal() { S.token = ''; S.user = null; S.data = null; sessionStorage.clear(); renderLogin('請重新登入'); }
 
   function setData(d) {
+    // 已刪除（作廢）的訂單不顯示，資料仍留在試算表
+    if (d && d.orders) { const gone = new Set(d.orders.filter(o => o.作廢).map(o => o.訂單編號)); if (gone.size) { d.orders = d.orders.filter(o => !gone.has(o.訂單編號)); d.items = (d.items || []).filter(i => !gone.has(i.訂單編號)); } }
     S.data = d; S.searchIdx = null;
     try { sessionStorage.setItem('boot', JSON.stringify(d)); } catch (e) { /* 空間不足就不暫存 */ }
   }
@@ -290,12 +294,22 @@
         ${/已出貨|配送中/.test(o.出貨狀態) ? `<button class="btn" data-act="complete">標記已完成</button>` : ''}
         ${o.付款狀態 !== '已付款' ? `<button class="btn dark" data-act="paid">標記已收款</button>` : `<button class="btn dark" disabled>已收款</button>`}
       </div>
-      <button class="btn soft" data-act="quote">${quoteDoc(o.訂單編號) ? '報價單（已修改過）· 編輯／匯出' : '報價單 · 編輯／匯出'}</button>`;
+      <button class="btn soft" data-act="quote">${quoteDoc(o.訂單編號) ? '報價單（已修改過）· 編輯／匯出' : '報價單 · 編輯／匯出'}</button>
+      <div class="btns"><button class="btn" data-act="edit">修改訂單</button>${S.user.role === '管理者' ? `<button class="btn danger" data-act="void">刪除訂單</button>` : ''}</div>`;
     side.onclick = e => {
       const b = e.target.closest('[data-act]'); if (!b) return;
       if (b.dataset.act === 'close') { S.sel = null; viewOrders(); }
       if (b.dataset.act === 'toShip') go('ship', o.訂單編號);
       if (b.dataset.act === 'quote') go('quote', o.訂單編號);
+      if (b.dataset.act === 'edit') {
+        if (S.draft && !S.draft.editNo && S.draft.items.some(i => i.name) && !confirm('建單頁有一張還沒送出的草稿，修改訂單會取代它，確定？')) return;
+        S.draft = draftFromOrder(o); go('create');
+      }
+      if (b.dataset.act === 'void') {
+        const reason = prompt(`刪除訂單 ${o.訂單編號}（${o.客戶} $${money(o.訂單總額)}）\n\n刪除後網頁不再顯示，資料仍保留在試算表。\n請輸入刪除原因（可空白）：`);
+        if (reason === null) return;
+        run(b, async () => { await write('voidOrder', { orderNo: o.訂單編號, reason }); toast('已刪除訂單 ' + o.訂單編號); S.sel = null; render(); });
+      }
       if (b.dataset.act === 'complete') run(b, async () => { await write('markComplete', { orderNo: o.訂單編號 }); toast('已標記完成：' + o.訂單編號); render(); });
       if (b.dataset.act === 'paid') run(b, async () => { await write('markPaid', { payment: { orderNo: o.訂單編號 } }); toast('已標記收款'); render(); });
     };
@@ -315,6 +329,20 @@
       recipient: { name: '', phone: '', address: '' }, shippingMethod: '7-11賣貨便', items: [blankItem()], discount: 0, shipping: 0,
       paymentMethod: '匯款', paid: false, last5: '', note: '', makeQuote: false, cansPerDay: 1 };
   }
+  /** 把既有訂單轉成建單草稿（修改用） */
+  function draftFromOrder(o) {
+    const items = orderItems(o.訂單編號).map(i => {
+      const qty = n(i.數量), rule = milkRule(i.商品名稱);
+      return { sku: i.商品貨號 || '', name: i.商品名稱, spec: i.規格 || '', qty, price: i.單價 === '' ? '' : n(i.單價), unitCost: i.成本 === '' || !qty ? '' : Math.round(n(i.成本) / qty * 100) / 100,
+        gift: !!i.贈品, cans: rule && !i.贈品 ? qty * n(rule.每箱罐數) : 0, autoCans: true, costSource: i.成本來源 || '', priceSource: '' };
+    });
+    const same = (o.收件人 || '') === (o.客戶 || '') && (o.收件電話 || '') === (o.客戶電話 || '');
+    return { editNo: o.訂單編號, type: o.類型 || '零售', source: o.來源 || '', date: String(o.訂單日期 || todayStr()).slice(0, 10),
+      customer: { id: o.客戶ID || '', name: o.客戶 || '', phone: o.客戶電話 || '', lineName: '' }, sameRecipient: same,
+      recipient: { name: o.收件人 || '', phone: o.收件電話 || '', address: o['收件地址/門市'] || '' }, shippingMethod: o.寄送方式 || '',
+      items: items.length ? items : [blankItem()], discount: n(o.折扣), shipping: n(o.運費), paymentMethod: o.付款方式 || '匯款',
+      paid: o.付款狀態 === '已付款', last5: o.匯款末五碼 || '', note: o.備註 || '', makeQuote: false, cansPerDay: 1 };
+  }
   function blankItem() { return { sku: '', name: '', qty: 1, price: '', unitCost: '', gift: false, cans: 0, costSource: '', priceSource: '' }; }
 
   function viewCreate() {
@@ -323,7 +351,7 @@
     const pastOrders = d.customer.id ? S.data.orders.filter(o => o.客戶ID === d.customer.id).length : 0;
     const set = S.data.settings;
     $main().innerHTML = `
-      <header class="head"><div style="display:flex;flex-direction:column;gap:4px"><h1>建單</h1><span class="sub">手動建立 LINE、電話、批發訂單；確認後才寫入資料庫</span></div>
+      <header class="head"><div style="display:flex;flex-direction:column;gap:4px"><h1>${d.editNo ? '修改訂單' : '建單'}</h1><span class="sub">${d.editNo ? `訂單 ${esc(d.editNo)} · 訂單編號、出貨與收款紀錄不變，品項和金額會照這裡重算` : '手動建立 LINE、電話、批發訂單；確認後才寫入資料庫'}</span></div>
         <div class="pills" role="group" aria-label="訂單類型">${['零售', 'B2B'].map(t => `<button class="pill ${d.type === t ? 'on' : ''}" data-type="${t}" aria-pressed="${d.type === t}">${t === 'B2B' ? 'B2B 批發／機構' : '零售'}</button>`).join('')}</div></header>
       <div style="display:flex;flex-wrap:wrap;gap:14px">
         <div class="card" style="flex:1 1 300px;display:flex;flex-direction:column;gap:12px">
@@ -400,7 +428,7 @@
         <label class="field"><span>備註</span><textarea data-k="note">${esc(d.note)}</textarea></label>
       </div>
       ${warns.length ? `<div class="warnbox"><b>建單前請確認</b><br>${warns.map(esc).join('<br>')}</div>` : ''}
-      <div class="btns"><button class="btn" data-act="reset">清空</button><button class="btn dark" data-act="submit" ${!d.customer.name || !d.items.some(i => i.name) ? 'disabled' : ''}>確認建單</button></div>`;
+      <div class="btns"><button class="btn" data-act="reset">${d.editNo ? '取消修改' : '清空'}</button><button class="btn dark" data-act="submit" ${!d.customer.name || !d.items.some(i => i.name) ? 'disabled' : ''}>${d.editNo ? '儲存修改' : '確認建單'}</button></div>`;
   }
 
   function setPath(obj, path, val) { const ks = path.split('.'); let o = obj; ks.slice(0, -1).forEach(k => { o = o[k]; }); o[ks[ks.length - 1]] = val; }
@@ -455,7 +483,7 @@
     };
     side.onclick = e => {
       const b = e.target.closest('[data-act]'); if (!b) return;
-      if (b.dataset.act === 'reset') { if (confirm('確定清空這張草稿？')) { S.draft = null; viewCreate(); } }
+      if (b.dataset.act === 'reset') { if (d.editNo) { if (confirm('放棄這次修改？')) { const no = d.editNo; S.draft = null; go('orders', no); } return; } if (confirm('確定清空這張草稿？')) { S.draft = null; viewCreate(); } }
       if (b.dataset.act === 'submit') run(b, submitOrder);
     };
   }
@@ -666,9 +694,10 @@
 
   async function submitOrder() {
     const d = S.draft;
-    const items = d.items.filter(i => i.name).map(i => ({ sku: i.sku, name: i.name, qty: n(i.qty), price: n(i.price), unitCost: i.unitCost === '' ? '' : n(i.unitCost), gift: !!i.gift, cans: n(i.cans), costSource: i.costSource.replace('成本：', '') }));
+    const items = d.items.filter(i => i.name).map(i => ({ sku: i.sku, name: i.name, spec: i.spec || "", qty: n(i.qty), price: n(i.price), unitCost: i.unitCost === '' ? '' : n(i.unitCost), gift: !!i.gift, cans: n(i.cans), costSource: i.costSource.replace('成本：', '') }));
     const rec = d.sameRecipient ? { name: d.customer.name, phone: d.customer.phone, address: d.recipient.address } : d.recipient;
     const order = { type: d.type, source: d.source, date: d.date, customer: d.customer, recipient: rec, shippingMethod: d.shippingMethod, items, discount: n(d.discount), shipping: n(d.shipping), paymentMethod: d.paymentMethod, paid: d.paid, last5: d.last5, note: d.note, cansPerDay: n(d.cansPerDay) || 1 };
+    if (d.editNo) { const no = d.editNo; await write('updateOrder', { orderNo: no, order }); S.draft = null; S.qd = null; toast('已儲存修改 ' + no); go('orders', no); return; }
     const r = await write('createOrder', { order });
     S.draft = null; toast('已建立訂單 ' + r.orderNo);
     if (d.makeQuote) go('quote', r.orderNo); else go('orders', r.orderNo);

@@ -195,3 +195,4 @@ details summary{cursor:pointer}
 .bform input{border:1px solid #E4E2EC;border-radius:10px;padding:6px 8px;min-height:38px;background:#fff;font-size:13px;min-width:0;width:100%;box-sizing:border-box}
 .bform .btn{grid-column:1/-1;min-height:42px}
 .exp.bad b{color:#A11F1F}
+.btn.danger{background:#FBE4E4;color:#8A1F1F;font-weight:600}.btn.danger:hover{background:#F6D0D0}

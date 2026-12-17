@@ -132,22 +132,54 @@ function readTable_(name) {
   const values = sh.getDataRange().getValues();
   const headers = (values.shift() || []).map(h => String(h).trim());
   const rows = values
-    .map((v, i) => { const o = { _row: i + 2 }; headers.forEach((h, j) => { if (h) o[h] = v[j] instanceof Date ? fmtDate_(v[j]) : v[j]; }); return o; })
+    .map((v, i) => {
+      const o = { _row: i + 2 };
+      headers.forEach((h, j) => {
+        if (!h) return;
+        const value = v[j];
+        if (h.includes('電話') && typeof value === 'number') {
+          const digits = String(value);
+          o[h] = /^9\d{8}$/.test(digits) ? '0' + digits : digits;
+        } else {
+          o[h] = value instanceof Date ? fmtDate_(value) : value;
+        }
+      });
+      return o;
+    })
     .filter(o => headers.some(h => h && o[h] !== '' && o[h] !== null));
   return { sh, headers, rows };
+}
+
+function writePhone_(cell, value) {
+  cell.setNumberFormat('@').setValue(value == null ? '' : String(value));
 }
 
 function appendRow_(name, obj) {
   const sh = sheet_(name);
   const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
-  sh.appendRow(headers.map(h => (h in obj ? obj[h] : '')));
+  const phoneCols = [];
+  const values = headers.map((h, i) => {
+    const value = h in obj ? obj[h] : '';
+    if (!h.includes('電話')) return value;
+    phoneCols.push(i);
+    // 新列尚未設定格式，先用文字前綴保留號碼，再用原值寫入純文字格。
+    return value == null || value === '' ? '' : "'" + value;
+  });
+  sh.appendRow(values);
+  if (phoneCols.length && values.some(v => v != null && v !== '')) {
+    const row = sh.getLastRow();
+    phoneCols.forEach(i => writePhone_(sh.getRange(row, i + 1), obj[headers[i]]));
+  }
   dropCache_(name);
 }
 
 function updateRow_(table, rowNum, patch) {
   Object.keys(patch).forEach(k => {
     const col = table.headers.indexOf(k);
-    if (col >= 0) table.sh.getRange(rowNum, col + 1).setValue(patch[k]);
+    if (col < 0) return;
+    const cell = table.sh.getRange(rowNum, col + 1);
+    if (k.includes('電話')) writePhone_(cell, patch[k]);
+    else cell.setValue(patch[k]);
   });
   dropCache_(table.sh.getName());
 }

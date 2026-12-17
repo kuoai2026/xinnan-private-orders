@@ -76,9 +76,10 @@
           const seq = D.orders.filter(x => x.訂單編號.startsWith(ymd)).length + 1, no = ymd + '-' + String(seq).padStart(2, '0');
           let c = D.customers.find(x => x.客戶ID === o.customer.id);
           if (!c) { c = { 客戶ID: 'C' + String(D.customers.length + 1).padStart(4, '0'), 姓名: o.customer.name, 電話: o.customer.phone }; D.customers.push(c); }
+          if (o.type === 'B2B') { if (o.customer.taxId) c.統編 = o.customer.taxId; if (o.customer.title) c.發票抬頭 = o.customer.title; }
           let goods = 0, cost = 0; o.items.forEach(i => { goods += n(i.qty) * n(i.price); cost += n(i.qty) * n(i.unitCost); });
           const total = goods - n(o.discount) + n(o.shipping);
-          D.orders.unshift({ 訂單編號: no, 訂單日期: o.date || todayStr(), 類型: o.type, 來源: o.source, 客戶ID: c.客戶ID, 客戶: o.customer.name, 客戶電話: o.customer.phone, 收件人: o.recipient.name, 收件電話: o.recipient.phone, '收件地址/門市': o.recipient.address, 寄送方式: o.shippingMethod, 商品金額: goods, 折扣: n(o.discount), 運費: n(o.shipping), 訂單總額: total, 成本合計: cost, 毛利: goods - n(o.discount) - cost, 毛利率: goods ? (goods - n(o.discount) - cost) / (goods - n(o.discount)) : '', 付款方式: o.paymentMethod, 付款狀態: o.paid ? '已付款' : '待付款', 出貨狀態: '待出貨', 接單人: S.user.name });
+          D.orders.unshift({ 訂單編號: no, 訂單日期: o.date || todayStr(), 類型: o.type, 統編: o.type === 'B2B' ? o.customer.taxId || '' : '', 發票抬頭: o.type === 'B2B' ? o.customer.title || '' : '', 來源: o.source, 客戶ID: c.客戶ID, 客戶: o.customer.name, 客戶電話: o.customer.phone, 收件人: o.recipient.name, 收件電話: o.recipient.phone, '收件地址/門市': o.recipient.address, 寄送方式: o.shippingMethod, 商品金額: goods, 折扣: n(o.discount), 運費: n(o.shipping), 訂單總額: total, 成本合計: cost, 毛利: goods - n(o.discount) - cost, 毛利率: goods ? (goods - n(o.discount) - cost) / (goods - n(o.discount)) : '', 付款方式: o.paymentMethod, 付款狀態: o.paid ? '已付款' : '待付款', 出貨狀態: '待出貨', 接單人: S.user.name });
           o.items.forEach((i, k) => D.items.push({ 明細ID: no + '-' + (k + 1), 訂單編號: no, 商品貨號: i.sku, 商品名稱: i.name, 數量: n(i.qty), 單價: n(i.price), 小計: n(i.qty) * n(i.price), 成本: n(i.qty) * n(i.unitCost), 贈品: i.gift ? '是' : '' }));
           o.items.filter(i => !i.gift && n(i.cans) > 0).forEach(i => {
             D.reminders.filter(r => r.客戶ID === c.客戶ID && /待聯繫|已聯繫|未出貨/.test(r.狀態)).forEach(r => { r.狀態 = '已回購'; });
@@ -86,7 +87,7 @@
           });
           return ok({ orderNo: no, customerId: c.客戶ID, total });
         }
-        if (action === 'updateOrder') { const o = D.orders.find(x => x.訂單編號 === p.orderNo); const q = p.order; let goods = 0; q.items.forEach(i => { goods += n(i.qty) * n(i.price); }); Object.assign(o, { 客戶: q.customer.name, 客戶電話: q.customer.phone, 收件人: q.recipient.name, '收件地址/門市': q.recipient.address, 商品金額: goods, 折扣: q.discount, 運費: q.shipping, 訂單總額: goods - n(q.discount) + n(q.shipping), 備註: q.note }); D.items = D.items.filter(i => i.訂單編號 !== p.orderNo).concat(q.items.map((i, k) => ({ 明細ID: p.orderNo + '-' + (k + 1), 訂單編號: p.orderNo, 商品貨號: i.sku, 商品名稱: i.name, 數量: i.qty, 單價: i.price, 小計: n(i.qty) * n(i.price), 成本: n(i.qty) * n(i.unitCost), 贈品: i.gift ? '是' : '' }))); return ok({ orderNo: p.orderNo }); }
+        if (action === 'updateOrder') { const o = D.orders.find(x => x.訂單編號 === p.orderNo); const q = p.order; let goods = 0; q.items.forEach(i => { goods += n(i.qty) * n(i.price); }); Object.assign(o, { 類型: q.type, 統編: q.type === 'B2B' ? q.customer.taxId || '' : '', 發票抬頭: q.type === 'B2B' ? q.customer.title || '' : '', 客戶: q.customer.name, 客戶電話: q.customer.phone, 收件人: q.recipient.name, '收件地址/門市': q.recipient.address, 商品金額: goods, 折扣: q.discount, 運費: q.shipping, 訂單總額: goods - n(q.discount) + n(q.shipping), 備註: q.note }); D.items = D.items.filter(i => i.訂單編號 !== p.orderNo).concat(q.items.map((i, k) => ({ 明細ID: p.orderNo + '-' + (k + 1), 訂單編號: p.orderNo, 商品貨號: i.sku, 商品名稱: i.name, 數量: i.qty, 單價: i.price, 小計: n(i.qty) * n(i.price), 成本: n(i.qty) * n(i.unitCost), 贈品: i.gift ? '是' : '' }))); return ok({ orderNo: p.orderNo }); }
         if (action === 'voidOrder') { const o = D.orders.find(x => x.訂單編號 === p.orderNo); o.作廢 = todayStr() + ' ' + S.user.name; return ok({ orderNo: p.orderNo }); }
         if (action === 'setPriceFields') { p.list.forEach(x => { const r = D.priceTable.find(y => y.品項ID === x.id); if (r) Object.assign(r, x.fields); }); return ok({ updated: p.list.length }); }
         if (action === 'setPriceCols') { D.priceCols = p.cols; return ok(p.cols); }
@@ -280,6 +281,7 @@
         <div class="kv" style="border-top:1px solid var(--bg);padding-top:10px"><b>訂單總額</b><b class="num">$${money(o.訂單總額)}</b></div>
         <div class="kv"><span>收件</span><span style="text-align:right">${esc(o.收件人 || '')} · ${esc(o['收件地址/門市'] || '')}</span></div>
         <div class="kv"><span>付款</span><span>${esc(o.付款方式 || '')} · ${esc(o.付款狀態 || '')}</span></div>
+        ${o.統編 || o.發票抬頭 ? `<div class="kv"><span>統編</span><span class="num" style="text-align:right">${esc(String(o.統編 || ''))}${o.發票抬頭 ? ' · ' + esc(o.發票抬頭) : ''}</span></div>` : ''}
       </div>
       <div class="timeline"><div class="sec-title" style="margin-bottom:12px">貨況</div>
         ${ev.map(([d, t]) => `<div class="t"><div class="dot"><i></i><s></s></div><div class="body"><span>${esc(t)}</span><span class="sub num">${esc(String(d || '').slice(5))}</span></div></div>`).join('')}</div>
@@ -325,7 +327,7 @@
 
   /* ---------- 建單 ---------- */
   function newDraft() {
-    return { type: '零售', source: (S.data.settings.來源 || ['LINE 私訊'])[0], date: todayStr(), customer: { id: '', name: '', phone: '', lineName: '' }, sameRecipient: true,
+    return { type: '零售', source: (S.data.settings.來源 || ['LINE 私訊'])[0], date: todayStr(), customer: { id: '', name: '', phone: '', lineName: '', taxId: '', title: '' }, sameRecipient: true,
       recipient: { name: '', phone: '', address: '' }, shippingMethod: '7-11賣貨便', items: [blankItem()], discount: 0, shipping: 0,
       paymentMethod: '匯款', paid: false, last5: '', note: '', makeQuote: false, cansPerDay: 1 };
   }
@@ -338,7 +340,7 @@
     });
     const same = (o.收件人 || '') === (o.客戶 || '') && (o.收件電話 || '') === (o.客戶電話 || '');
     return { editNo: o.訂單編號, type: o.類型 || '零售', source: o.來源 || '', date: String(o.訂單日期 || todayStr()).slice(0, 10),
-      customer: { id: o.客戶ID || '', name: o.客戶 || '', phone: o.客戶電話 || '', lineName: '' }, sameRecipient: same,
+      customer: { id: o.客戶ID || '', name: o.客戶 || '', phone: o.客戶電話 || '', lineName: '', taxId: String(o.統編 || ''), title: o.發票抬頭 || '' }, sameRecipient: same,
       recipient: { name: o.收件人 || '', phone: o.收件電話 || '', address: o['收件地址/門市'] || '' }, shippingMethod: o.寄送方式 || '',
       items: items.length ? items : [blankItem()], discount: n(o.折扣), shipping: n(o.運費), paymentMethod: o.付款方式 || '匯款',
       paid: o.付款狀態 === '已付款', last5: o.匯款末五碼 || '', note: o.備註 || '', makeQuote: false, cansPerDay: 1 };
@@ -359,6 +361,8 @@
             ${d.customer.id ? `<span class="tag t-ship">回購 · 第 ${pastOrders + 1} 次 · ${esc(d.customer.id)}</span> ` : (d.customer.name || d.customer.phone ? '<span class="tag t-wait">新客</span>' : '')}</div>
           <div class="grid2"><label class="field"><span>姓名</span><input data-k="customer.name" value="${esc(d.customer.name)}" placeholder="輸入姓名、電話或 LINE 名稱找舊客戶" autocomplete="off"></label>
             <label class="field"><span>電話</span><input data-k="customer.phone" inputmode="tel" value="${esc(d.customer.phone)}" autocomplete="off"></label></div>
+          ${d.type === 'B2B' ? `<div class="grid2"><label class="field"><span>統編</span><input data-k="customer.taxId" value="${esc(d.customer.taxId || '')}" inputmode="numeric" maxlength="8" placeholder="8 位數字" autocomplete="off"></label>
+            <label class="field"><span>發票抬頭</span><input data-k="customer.title" value="${esc(d.customer.title || '')}" placeholder="公司或機構全名" autocomplete="off"></label></div>` : ''}
           ${d.customer.id ? '<button class="btn" style="min-height:40px" data-act="unlinkCust">改為新客戶</button>' : ''}
           <div class="grid2"><label class="field"><span>來源</span><select data-k="source">${(set.來源 || ['LINE 官方帳號', 'LINE 私訊', '電話', '批發／機構']).map(x => `<option ${d.source === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
             <label class="field"><span>訂單日期</span><input type="date" data-k="date" value="${esc(d.date)}"></label></div>
@@ -445,6 +449,7 @@
       if (el.dataset.k) {
         const v = el.type === 'checkbox' ? el.checked : el.value; setPath(d, el.dataset.k, v);
         if (el.dataset.k === 'customer.name' || el.dataset.k === 'customer.phone') { if (d.customer.id && e.type === 'input') { /* 已綁定舊客戶時只改顯示 */ } }
+        if (el.dataset.k === 'customer.taxId' || el.dataset.k === 'customer.title') return;
         if (e.type === 'input' && (el.dataset.k === 'customer.name' || el.dataset.k === 'customer.phone')) {
           // 打字時不重畫整頁（避免注音輸入被打斷），只更新新客標籤、右側預覽與下拉選單
           const tag = el.closest('.card').querySelector('.tag.t-wait, .tag.t-ship');
@@ -490,7 +495,7 @@
 
   function pickCustomer(id) {
     const d = S.draft, c = S.data.customers.find(x => x.客戶ID === id); if (!c) return;
-    d.customer = { id: c.客戶ID, name: c.姓名, phone: c.電話, lineName: c.LINE名稱 || '' };
+    d.customer = { id: c.客戶ID, name: c.姓名, phone: c.電話, lineName: c.LINE名稱 || '', taxId: String(c.統編 || ''), title: c.發票抬頭 || '' };
     const last = S.data.reminders.filter(r => r.客戶ID === c.客戶ID && n(r.每日罐數)).pop(); if (last) d.cansPerDay = n(last.每日罐數);
     const rc = custRecipients(c.客戶ID)[0]; if (rc) useRecipient(rc);
     d.items.forEach(it => applyLastPrice(it)); viewCreate();
@@ -694,6 +699,7 @@
 
   async function submitOrder() {
     const d = S.draft;
+    if (d.type === 'B2B') { d.customer.taxId = String(d.customer.taxId || '').replace(/\s/g, ''); if (d.customer.taxId && !/^\d{8}$/.test(d.customer.taxId)) throw new Error('統編要是 8 位數字'); }
     const items = d.items.filter(i => i.name).map(i => ({ sku: i.sku, name: i.name, spec: i.spec || "", qty: n(i.qty), price: n(i.price), unitCost: i.unitCost === '' ? '' : n(i.unitCost), gift: !!i.gift, cans: n(i.cans), costSource: i.costSource.replace('成本：', '') }));
     const rec = d.sameRecipient ? { name: d.customer.name, phone: d.customer.phone, address: d.recipient.address } : d.recipient;
     const order = { type: d.type, source: d.source, date: d.date, customer: d.customer, recipient: rec, shippingMethod: d.shippingMethod, items, discount: n(d.discount), shipping: n(d.shipping), paymentMethod: d.paymentMethod, paid: d.paid, last5: d.last5, note: d.note, cansPerDay: n(d.cansPerDay) || 1 };
@@ -714,7 +720,7 @@
   function quoteFromOrder(o) {
     const pay = o.付款方式 === '匯款' ? '匯款完成後出貨' : (o.付款方式 || '');
     return { orderNo: o.訂單編號, date: o.訂單日期, customer: o.客戶 || '', contact: o.收件人 || o.客戶 || '',
-      phone: o.收件電話 || o.客戶電話 || '', address: o['收件地址/門市'] || '', tax: o.類型 === 'B2B' ? 'B2B' : 'B2C',
+      phone: o.收件電話 || o.客戶電話 || '', address: o['收件地址/門市'] || '', title: o.發票抬頭 || '', taxId: String(o.統編 || ''), tax: o.類型 === 'B2B' ? 'B2B' : 'B2C',
       shipping: n(o.運費), note: n(o.運費) ? '' : '宅配免運', payment: pay,
       items: orderItems(o.訂單編號).map(i => ({ name: i.商品名稱 + (i.贈品 ? '（贈品）' : ''), unit: guessUnit(i.商品名稱), qty: n(i.數量), price: n(i.單價) })) };
   }
@@ -735,7 +741,7 @@
         <button class="btn" data-q="back">← 回訂單</button></header>
       <div class="card qedit">
         <div class="pills" role="group" aria-label="稅別">${[['B2B', 'B2B（列出未稅與營業稅）'], ['B2C', 'B2C（只列含稅總計）']].map(([v, t]) => `<button class="pill ${q.tax === v ? 'on' : ''}" data-tax="${v}" aria-pressed="${q.tax === v}">${t}</button>`).join('')}</div>
-        <div class="qgrid">${fld('customer', '客戶名稱')}${fld('date', '報價日期')}${fld('contact', '聯絡人')}${fld('phone', '聯絡電話')}${fld('address', '送貨地址', true)}</div>
+        <div class="qgrid">${fld('customer', '客戶名稱')}${fld('date', '報價日期')}${fld('contact', '聯絡人')}${fld('phone', '聯絡電話')}${fld('address', '送貨地址', true)}${q.tax === 'B2B' ? fld('title', '發票抬頭') + fld('taxId', '統編') : ''}</div>
         <table class="qtab"><thead><tr><th>品項</th><th>單位</th><th class="r">價格</th><th class="r">數量</th><th class="r">小計</th><th></th></tr></thead>
           <tbody>${q.items.map((it, i) => `<tr><td><input data-i="${i}" data-k="name" value="${esc(it.name)}" placeholder="品項名稱" aria-label="品項名稱"></td>
             <td><input data-i="${i}" data-k="unit" value="${esc(it.unit || '')}" aria-label="單位"></td>
@@ -796,6 +802,7 @@
     const rows = lines.map((l, i) => `<div class="it"><span class="no">${String(i + 1).padStart(2, '0')}</span>
       <span class="nm">${esc(l[0])}</span><span class="up">$${money(l[2])}${l[1] ? ` <i>/ ${esc(l[1])}</i>` : ''}</span><span class="qt">× ${esc(l[3])}</span><span class="am">${money(l[2] * l[3])}</span></div>`).join('');
     const info = [['客戶名稱', q.customer], ['聯絡人', q.contact], ['聯絡電話', q.phone], ['送貨地址', q.address]];
+    if (q.tax === 'B2B') { if (q.title) info.push(['發票抬頭', q.title]); if (q.taxId) info.push(['統一編號', q.taxId]); }
     w.document.open();
     w.document.write(`<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>報價單 ${esc(q.orderNo)}</title>
       <style>
@@ -1001,7 +1008,7 @@
       if (b.dataset.act === 'reorder') {
         const c = S.data.customers.find(x => x.客戶ID === r.客戶ID) || { 客戶ID: r.客戶ID, 姓名: r.客戶, 電話: r.電話 };
         const lastItems = orderItems(r.訂單編號).filter(i => !i.贈品);
-        S.draft = newDraft(); S.draft.customer = { id: c.客戶ID, name: c.姓名, phone: c.電話, lineName: c.LINE名稱 || '' }; S.draft.cansPerDay = n(r.每日罐數) || 1;
+        S.draft = newDraft(); S.draft.customer = { id: c.客戶ID, name: c.姓名, phone: c.電話, lineName: c.LINE名稱 || '', taxId: String(c.統編 || ''), title: c.發票抬頭 || '' }; S.draft.cansPerDay = n(r.每日罐數) || 1;
         S.draft.note = '奶水回購（提醒 ' + r.提醒ID + '）';
         if (lastItems.length) S.draft.items = lastItems.map(i => { const it = blankItem(); Object.assign(it, { sku: i.商品貨號 || '', name: i.商品名稱, qty: n(i.數量), price: n(i.單價), unitCost: i.成本 !== '' && n(i.數量) ? n(i.成本) / n(i.數量) : '' }); const rule = milkRule(it.name); if (rule) { it.cans = it.qty * n(rule.每箱罐數); it.autoCans = true; } applyLastPrice(it); return it; });
         go('create');

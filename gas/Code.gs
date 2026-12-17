@@ -184,6 +184,30 @@ function updateRow_(table, rowNum, patch) {
   dropCache_(table.sh.getName());
 }
 
+/** 分頁缺少的欄位補在最右邊（只加標題，不動既有資料） */
+function ensureCols_(name, cols) {
+  const sh = sheet_(name);
+  const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
+  const miss = cols.filter(c => headers.indexOf(c) < 0);
+  if (miss.length) { sh.getRange(1, headers.length + 1, 1, miss.length).setValues([miss]); dropCache_(name); }
+}
+
+/** B2B 統編與發票抬頭：統編須為 8 位數字；前面加 ' 讓試算表保留開頭的 0 */
+function b2bInfo_(o) {
+  if (o.type !== 'B2B') return { taxId: '', title: '' };
+  const taxId = String(o.customer.taxId || '').replace(/\s/g, ''), title = String(o.customer.title || '').trim().slice(0, 100);
+  if (taxId && !/^\d{8}$/.test(taxId)) throw new Error('統編要是 8 位數字');
+  return { taxId, title };
+}
+const txt_ = v => (v ? "'" + v : '');
+
+/** 建單／修改時，把統編與抬頭記到客戶資料（有填才覆寫） */
+function saveCustB2b_(cust, c, b) {
+  if (!c || (!b.taxId && !b.title)) return;
+  const p = {}; if (b.taxId) p['統編'] = txt_(b.taxId); if (b.title) p['發票抬頭'] = b.title;
+  updateRow_(cust, c._row, p);
+}
+
 /* ---------------- 讀取快取（加速）----------------
  * 每個分頁的內容暫存 60 秒；網頁寫入時立即清掉該分頁的暫存，
  * 有人直接在試算表手動修改時，最多 60 秒後網頁就會看到。
@@ -378,7 +402,7 @@ function saveQuoteDoc_(doc, user) {
   const str = v => String(v == null ? '' : v).trim();
   const items = (doc.items || []).filter(i => str(i.name)).map(i => ({ name: str(i.name), unit: str(i.unit), qty: num_(i.qty), price: num_(i.price) }));
   const clean = { orderNo: str(doc.orderNo), date: str(doc.date), customer: str(doc.customer), contact: str(doc.contact), phone: str(doc.phone),
-    address: str(doc.address), tax: doc.tax === 'B2B' ? 'B2B' : 'B2C', items, shipping: num_(doc.shipping), note: str(doc.note), payment: str(doc.payment) };
+    address: str(doc.address), title: str(doc.title), taxId: str(doc.taxId), tax: doc.tax === 'B2B' ? 'B2B' : 'B2C', items, shipping: num_(doc.shipping), note: str(doc.note), payment: str(doc.payment) };
   // 價格一律含稅（未稅與稅額由總計回推）
   const sum = items.reduce((a, i) => a + i.qty * i.price, 0) + clean.shipping;
   const total = sum;
@@ -619,12 +643,15 @@ function createOrder_(o, user) {
   const orderNo = ymd + '-' + String(maxSeq + 1).padStart(2, '0');
 
   // 客戶：電話完全相符優先，沒有就新增
+  const b2b = b2bInfo_(o);
+  if (b2b.taxId || b2b.title) { ensureCols_(SHEETS.orders, ['統編', '發票抬頭']); ensureCols_(SHEETS.customers, ['統編', '發票抬頭']); }
   const cust = readTable_(SHEETS.customers);
   const phone = String(o.customer.phone || '').replace(/\D/g, '');
   let c = o.customer.id ? cust.rows.find(r => r['客戶ID'] === o.customer.id) : null;
   if (!c && phone) c = cust.rows.find(r => String(r['電話'] || '').replace(/\D/g, '') === phone);
   let custId = c ? c['客戶ID'] : nextId_(cust.rows, '客戶ID', 'C', 4);
-  if (!c) appendRow_(SHEETS.customers, { 客戶ID: custId, 姓名: o.customer.name, 電話: o.customer.phone, LINE名稱: o.customer.lineName || '', 類型: o.type, 建立日期: date });
+  if (!c) appendRow_(SHEETS.customers, { 客戶ID: custId, 姓名: o.customer.name, 電話: o.customer.phone, LINE名稱: o.customer.lineName || '', 類型: o.type, 建立日期: date, 統編: txt_(b2b.taxId), 發票抬頭: b2b.title });
+  else saveCustB2b_(cust, c, b2b);
 
   let goods = 0, cost = 0;
   o.items.forEach(it => { it.subtotal = num_(it.qty) * num_(it.price); it.costTotal = num_(it.qty) * num_(it.unitCost); goods += it.subtotal; cost += it.costTotal; });
@@ -638,7 +665,7 @@ function createOrder_(o, user) {
     商品金額: goods, 折扣: discount, 運費: shipping, 訂單總額: total, 成本合計: cost, 毛利: profit,
     毛利率: goods ? Math.round(profit / (goods - discount) * 1000) / 1000 : '',
     付款方式: o.paymentMethod, 匯款末五碼: o.last5 || '', 付款狀態: o.paid ? '已付款' : '待付款', 出貨狀態: '待出貨',
-    接單人: user.name, 備註: o.note || '', 資料來源: '網站建單'
+    接單人: user.name, 備註: o.note || '', 資料來源: '網站建單', 統編: txt_(b2b.taxId), 發票抬頭: b2b.title
   });
 
   const quoteRows = [];
@@ -678,12 +705,15 @@ function updateOrder_(orderNo, o, user) {
   if (r['作廢']) throw new Error('這張訂單已刪除');
   const date = o.date || r['訂單日期'];
 
+  const b2b = b2bInfo_(o);
+  if (b2b.taxId || b2b.title || r['統編'] || r['發票抬頭']) { ensureCols_(SHEETS.orders, ['統編', '發票抬頭']); ensureCols_(SHEETS.customers, ['統編', '發票抬頭']); }
   const cust = readTable_(SHEETS.customers);
   const phone = String(o.customer.phone || '').replace(/\D/g, '');
   let c = o.customer.id ? cust.rows.find(x => x['客戶ID'] === o.customer.id) : null;
   if (!c && phone) c = cust.rows.find(x => String(x['電話'] || '').replace(/\D/g, '') === phone);
   const custId = c ? c['客戶ID'] : nextId_(cust.rows, '客戶ID', 'C', 4);
-  if (!c) appendRow_(SHEETS.customers, { 客戶ID: custId, 姓名: o.customer.name, 電話: o.customer.phone, LINE名稱: o.customer.lineName || '', 類型: o.type, 建立日期: date });
+  if (!c) appendRow_(SHEETS.customers, { 客戶ID: custId, 姓名: o.customer.name, 電話: o.customer.phone, LINE名稱: o.customer.lineName || '', 類型: o.type, 建立日期: date, 統編: txt_(b2b.taxId), 發票抬頭: b2b.title });
+  else saveCustB2b_(cust, c, b2b);
 
   let goods = 0, cost = 0;
   o.items.forEach(it => { it.subtotal = num_(it.qty) * num_(it.price); it.costTotal = num_(it.qty) * num_(it.unitCost); goods += it.subtotal; cost += it.costTotal; });
@@ -694,10 +724,11 @@ function updateOrder_(orderNo, o, user) {
     收件人: o.recipient.name, 收件電話: o.recipient.phone, '收件地址/門市': o.recipient.address, 寄送方式: o.shippingMethod,
     商品金額: goods, 折扣: discount, 運費: shipping, 訂單總額: total, 成本合計: cost, 毛利: profit,
     毛利率: goods ? Math.round(profit / (goods - discount) * 1000) / 1000 : '',
-    付款方式: o.paymentMethod, 匯款末五碼: o.last5 || '', 備註: o.note || ''
+    付款方式: o.paymentMethod, 匯款末五碼: o.last5 || '', 備註: o.note || '', 統編: txt_(b2b.taxId), 發票抬頭: b2b.title
   };
+  const ot = readTable_(SHEETS.orders);
   if (o.paid && r['付款狀態'] === '待付款') patch['付款狀態'] = '已付款';
-  updateRow_(orders, r._row, patch);
+  updateRow_(ot, r._row, patch);
 
   // 品項：刪掉舊明細（由下往上刪），再依新內容寫入
   const it = readTable_(SHEETS.items);

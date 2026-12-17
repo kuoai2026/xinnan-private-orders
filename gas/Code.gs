@@ -16,7 +16,7 @@ const SHEETS = {
 const SESSION_HOURS = 6;
 const REMIND_DAYS_BEFORE = 5;
 const TZ = 'Asia/Taipei';
-const WRITE_ACTIONS = ['createOrder', 'shipOrder', 'markPaid', 'markComplete', 'updateReminder', 'saveQuoteDoc', 'saveBatch', 'deleteBatch'];
+const WRITE_ACTIONS = ['createOrder', 'shipOrder', 'markPaid', 'markComplete', 'updateReminder', 'saveQuoteDoc', 'saveBatch', 'deleteBatch', 'updateOrder', 'voidOrder'];
 const PROFIT_SS_ID = '1qQ7Z5tbdE980BKkkNjm98pEXC9yrj8fOp188l4p5qNo'; // 蝦皮獲利計算表（唯讀）
 const INVENTORY_SS_ID = '1qd8U4C5Hxnuq23oQsUht_7hpGE85lpz2D-nyc8v-_5g'; // 庫存效期盤點系統（唯讀）
 
@@ -48,6 +48,8 @@ function doPost(e) {
       productIndex: () => productIndex_(),
       productImages: () => productImages_(),
       createOrder: () => withLock_(() => createOrder_(body.order, user)),
+      updateOrder: () => withLock_(() => updateOrder_(body.orderNo, body.order, user)),
+      voidOrder: () => adminOnly_(user, () => withLock_(() => voidOrder_(body.orderNo, body.reason, user))),
       shipOrder: () => withLock_(() => shipOrder_(body.shipment, user)),
       markPaid: () => withLock_(() => markPaid_(body.payment, user)),
       markComplete: () => withLock_(() => markComplete_(body.orderNo, user)),
@@ -631,6 +633,79 @@ function createOrder_(o, user) {
 
   log_(user, '建單', orderNo + ' ' + o.customer.name + ' $' + total);
   return { orderNo, customerId: custId, total };
+}
+
+/* ---------------- 修改與刪除訂單 ----------------
+ * 修改：訂單編號、出貨／付款狀態、物流資料不變；品項整批換成新內容，金額與毛利重算。
+ * 還沒出貨的奶水回購提醒會依新品項重建；已出貨的提醒不動。 */
+function updateOrder_(orderNo, o, user) {
+  if (!o || !o.items || !o.items.length) throw new Error('至少要有一個品項');
+  const orders = readTable_(SHEETS.orders);
+  const r = orders.rows.find(x => x['訂單編號'] === orderNo);
+  if (!r) throw new Error('找不到訂單：' + orderNo);
+  if (r['作廢']) throw new Error('這張訂單已刪除');
+  const date = o.date || r['訂單日期'];
+
+  const cust = readTable_(SHEETS.customers);
+  const phone = String(o.customer.phone || '').replace(/\D/g, '');
+  let c = o.customer.id ? cust.rows.find(x => x['客戶ID'] === o.customer.id) : null;
+  if (!c && phone) c = cust.rows.find(x => String(x['電話'] || '').replace(/\D/g, '') === phone);
+  const custId = c ? c['客戶ID'] : nextId_(cust.rows, '客戶ID', 'C', 4);
+  if (!c) appendRow_(SHEETS.customers, { 客戶ID: custId, 姓名: o.customer.name, 電話: o.customer.phone, LINE名稱: o.customer.lineName || '', 類型: o.type, 建立日期: date });
+
+  let goods = 0, cost = 0;
+  o.items.forEach(it => { it.subtotal = num_(it.qty) * num_(it.price); it.costTotal = num_(it.qty) * num_(it.unitCost); goods += it.subtotal; cost += it.costTotal; });
+  const discount = num_(o.discount), shipping = num_(o.shipping), total = goods - discount + shipping, profit = goods - discount - cost;
+  const before = '$' + r['訂單總額'];
+  const patch = {
+    訂單日期: date, 類型: o.type, 來源: o.source, 客戶ID: custId, 客戶: o.customer.name, 客戶電話: o.customer.phone,
+    收件人: o.recipient.name, 收件電話: o.recipient.phone, '收件地址/門市': o.recipient.address, 寄送方式: o.shippingMethod,
+    商品金額: goods, 折扣: discount, 運費: shipping, 訂單總額: total, 成本合計: cost, 毛利: profit,
+    毛利率: goods ? Math.round(profit / (goods - discount) * 1000) / 1000 : '',
+    付款方式: o.paymentMethod, 匯款末五碼: o.last5 || '', 備註: o.note || ''
+  };
+  if (o.paid && r['付款狀態'] === '待付款') patch['付款狀態'] = '已付款';
+  updateRow_(orders, r._row, patch);
+
+  // 品項：刪掉舊明細（由下往上刪），再依新內容寫入
+  const it = readTable_(SHEETS.items);
+  it.rows.filter(x => x['訂單編號'] === orderNo).map(x => x._row).sort((a, b) => b - a).forEach(n => it.sh.deleteRow(n));
+  dropCache_(SHEETS.items);
+  o.items.forEach((x, i) => appendRow_(SHEETS.items, {
+    明細ID: orderNo + '-' + String(i + 1).padStart(2, '0'), 訂單編號: orderNo, 商品貨號: x.sku || '', 商品名稱: x.name, 規格: x.spec || '',
+    數量: num_(x.qty), 單價: num_(x.price), 小計: x.subtotal, 成本: x.costTotal, 毛利: x.subtotal - x.costTotal,
+    成本來源: x.costSource || '', 贈品: x.gift ? '是' : '', 收件人: o.recipient.name, 收件電話: o.recipient.phone, '收件地址/門市': o.recipient.address
+  }));
+
+  // 還沒出貨的奶水提醒：刪掉重建
+  if (r['出貨狀態'] === '待出貨' && SpreadsheetApp.getActive().getSheetByName(SHEETS.reminders)) {
+    const t = readTable_(SHEETS.reminders);
+    t.rows.filter(x => x['訂單編號'] === orderNo && x['狀態'] === '未出貨').map(x => x._row).sort((a, b) => b - a).forEach(n => t.sh.deleteRow(n));
+    dropCache_(SHEETS.reminders);
+    createMilkReminders_(orderNo, custId, o, user);
+  }
+  log_(user, '修改訂單', orderNo + ' ' + o.customer.name + ' ' + before + ' → $' + total);
+  return { orderNo, total };
+}
+
+/* 刪除訂單＝作廢：資料保留在試算表（「作廢」欄寫上時間、人、原因），網頁不再顯示；未完成的回購提醒改為「已取消」 */
+function voidOrder_(orderNo, reason, user) {
+  const sh = sheet_(SHEETS.orders);
+  const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
+  if (headers.indexOf('作廢') < 0) sh.getRange(1, headers.length + 1).setValue('作廢');
+  const orders = readTable_(SHEETS.orders);
+  const r = orders.rows.find(x => x['訂單編號'] === orderNo);
+  if (!r) throw new Error('找不到訂單：' + orderNo);
+  if (r['作廢']) throw new Error('這張訂單已經刪除過了');
+  const note = now_() + ' ' + user.name + (reason ? '：' + String(reason).slice(0, 100) : '');
+  updateRow_(orders, r._row, { 作廢: note });
+  if (SpreadsheetApp.getActive().getSheetByName(SHEETS.reminders)) {
+    const t = readTable_(SHEETS.reminders);
+    t.rows.filter(x => x['訂單編號'] === orderNo && /未出貨|待聯繫|已聯繫/.test(x['狀態'] || ''))
+      .forEach(x => updateRow_(t, x._row, { 狀態: '已取消', 處理人: user.name, 處理時間: now_(), 備註: '訂單已刪除' }));
+  }
+  log_(user, '刪除訂單', orderNo + ' ' + r['客戶'] + ' $' + r['訂單總額'] + (reason ? '（' + reason + '）' : ''));
+  return { orderNo };
 }
 
 /* ---------------- 出貨與收款 ---------------- */
